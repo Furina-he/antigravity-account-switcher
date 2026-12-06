@@ -226,6 +226,27 @@ async function handleToggleModule(event, moduleName, enable, extraOpts = {}) {
   try {
     const { loadModulesConfig, saveModulesConfig, inspectDiskModules, normalizeClientLanguage } = require('./modules-config');
     const cfg = loadModulesConfig();
+    if (moduleName === 'meter') {
+      if (typeof extraOpts?.directBackupAccountQuotaQueryEnabled === 'boolean') {
+        cfg.modules.meter.directBackupAccountQuotaQueryEnabled = extraOpts.directBackupAccountQuotaQueryEnabled;
+      } else if (extraOpts?.key === 'directBackupAccountQuotaQueryEnabled') {
+        cfg.modules.meter.directBackupAccountQuotaQueryEnabled = Boolean(enable);
+      } else {
+        return { ok: false, error: '未指定可修改的 meter 配置项' };
+      }
+      cfg.modules.meter.lastUpdated = new Date().toISOString();
+      saveModulesConfig(cfg);
+      const disk = inspectDiskModules(extraOpts?.asarPath || null);
+      return {
+        ok: true,
+        status: 'config_toggled',
+        data: cfg,
+        disk,
+        runtime: buildRuntimeModulesMeta(cfg, extraOpts?.asarPath),
+        restartRequired: false,
+        message: '已保存设置'
+      };
+    }
     if (moduleName !== 'chinese' && moduleName !== 'proxy') {
       return { ok: false, error: `不支持的模块: ${moduleName}` };
     }
@@ -327,19 +348,85 @@ function registerMeterIpcHandlers(targetIpc) {
       const { getSharedAccountsManager } = require('./meter-accounts');
       const mgr = getSharedAccountsManager({ origin: url.origin, getLiveOrigins: getActiveHubWindowOrigins });
       await mgr.detectCurrentActiveAccount();
+      if (typeof mgr.hydrateMissingAvatars === 'function') {
+        try { await mgr.hydrateMissingAvatars({ localOnly: true }); } catch {}
+      }
       return mgr.getOverviewState();
     } catch (e) {
       return { ok: false, error: e.message };
     }
   });
 
+function isHostVersionAtLeast(minVer = '2.34.0') {
+  try {
+    const raw = typeof app?.getVersion === 'function' ? String(app.getVersion() || '').trim() : '';
+    if (!raw) return true;
+    const parse = (s) => s.replace(/^v/i, '').split(/[-+]/)[0].split('.').map(n => Number.parseInt(n, 10) || 0);
+    const a = parse(raw);
+    const b = parse(minVer);
+    for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+      const da = a[i] || 0;
+      const db = b[i] || 0;
+      if (da !== db) return da > db;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
   targetIpc.handle('context-meter:accounts-action', async (event, payload) => {
     const url = isLocalMainFrameSender(event);
     if (!url) throw new Error('仅允许本机主聊天窗口');
     try {
-      const { getSharedAccountsManager, dispatchAccountsAction } = require('./meter-accounts');
+      const { getSharedAccountsManager, dispatchAccountsAction, fetchActiveHostQuotaSnapshot } = require('./meter-accounts');
       const mgr = getSharedAccountsManager({ origin: url.origin, getLiveOrigins: getActiveHubWindowOrigins });
-      return await dispatchAccountsAction(mgr, payload || {});
+      const openWindowCount = Math.max(1, getActiveHubWindowOrigins().length);
+      const requiresClientRestart = isHostVersionAtLeast('2.34.0');
+      const hasRestartApi = typeof app?.relaunch === 'function' && typeof app?.quit === 'function';
+      const deferRestart = payload?.deferRestart === true;
+      const canAutoRestart = Boolean(requiresClientRestart && hasRestartApi);
+      const restartClient = (!deferRestart && canAutoRestart)
+        ? () => handleRestartHost(event)
+        : undefined;
+      let openExternalFn;
+      try {
+        const { shell } = require('electron');
+        if (typeof shell?.openExternal === 'function') {
+          openExternalFn = (authUrl) => shell.openExternal(authUrl);
+        }
+      } catch {}
+      return await dispatchAccountsAction(mgr, payload || {}, {
+        restartClient,
+        requiresClientRestart,
+        canAutoRestart,
+        deferRestart,
+        allowManualRestartPending: true,
+        persistOnVerifyMismatch: payload?.persistOnVerifyMismatch !== false,
+        ...(openExternalFn ? { openExternal: openExternalFn } : {}),
+        fetchActiveHostSnapshot: () => fetchActiveHostQuotaSnapshot({ origin: url.origin }),
+        openWindowCount
+      });
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  });
+
+  targetIpc.handle('context-meter:open-external', async (event, targetUrl) => {
+    if (!isLocalMainFrameSender(event)) throw new Error('仅允许本机主聊天窗口');
+    let parsed = null;
+    try { parsed = new URL(String(targetUrl || '').trim()); } catch {}
+    const hostOk = parsed && parsed.protocol === 'https:' && (
+      parsed.hostname === 'antigravity.google' ||
+      (parsed.hostname === 'github.com' && parsed.pathname.toLowerCase().startsWith('/furina-he/antigravity-account-switcher'))
+    );
+    if (!hostOk) {
+      return { ok: false, error: '仅允许打开官方白名单链接' };
+    }
+    try {
+      const { shell } = require('electron');
+      await shell.openExternal(parsed.toString());
+      return { ok: true };
     } catch (e) {
       return { ok: false, error: e.message };
     }

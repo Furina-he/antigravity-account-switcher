@@ -1,84 +1,78 @@
 # Antigravity Account Switcher
 
-极简的 Antigravity 桌面客户端 **多账号切换与剩余额度查看** 插件，基于 [antigravity-context-viewer](https://github.com/elviscjn-cjn/antigravity-context-viewer)（MIT）大幅精简重构。
+面向 Antigravity 桌面客户端的轻量级多账号切换与剩余额度查看插件（基于 MIT 许可的 `antigravity-context-viewer` v0.9.9 精简重构，渲染包体积由 `7.19 MB` 降至 `~593 KB`）。
 
-保持 Antigravity 原生外观与行为，只在 **左下角账号区** 挂载一个轻量入口，不碰顶栏、不改菜单栏、不拦截窗口关闭、不劫持页面网络请求。
+## 保留的核心体验
 
-## 保留的功能
+仅保留两处原版 v0.9.9 的 Shadow DOM UI 入口，其余界面保持 Antigravity 100% 原生：
 
-- **多账号切换**：Google OAuth 登录添加、导入当前已登录客户端账号、导入 `~/.antigravity_tools/accounts.json`（存在时自动显示）、移除账号（二次确认）。
-- **安全切号与自动回滚**：同步写入系统凭据（Windows Credential Manager / macOS Keychain）、`state.vscdb` 与 `~/.gemini`，重启后台 `language_server` 并通过 `GetUserStatus` 校验生效；失败或超时自动回滚原凭据。
-- **各账号剩余额度查看**：卡片内展示 `Hydrogen`、`Claude / 3P`、`Argon`、`Carbon`（有权限时）的 `5h` / `7d` 剩余比例与重置倒计时，支持单账号或全部刷新。
-- **客户端简体中文汉化（默认关闭）**：纯界面翻译，不修改左上角 `Antigravity` 品牌名，不劫持 `document.title`。
-- **免 TUN 本地代理（默认关闭）**：支持 HTTP / SOCKS5 代理配置与连通性测试（通过 `modules.json` 控制开关）。
+1. **左下角账号胶囊**（`#ag-sidebar-account-host`）
+   - 原汁原味保留头像、状态点、套餐徽标、**5H / 7D 双弧圆形配额环**（悬停提示与点击详情卡）、弹簧毛玻璃上拉菜单、磁吸滑动高亮胶囊、勾号描边动效与侧栏折叠紧凑模式。
+   - 自动收敛左下角原生设置按钮并在卸载/销毁时完整恢复；剔除已移除的「个人用量主页」入口。
+2. **原生设置页 →「账号与额度」同级独立栏**（`#ag-cm-host-settings-accounts-nav` / `#ag-cm-host-accounts-page`）
+   - 仅注入**「账号与额度」**这一个标签页，自动对齐宿主设置左栏原生字体、字重与配色；剔除其余 3 个额外设置页（`Context Meter`、`压缩进度`、`输入框流光`）。
+   - 支持页首当前账号身份卡、搜索、套餐筛选胶囊、隐藏邮箱、列表/卡片视图切换、分页、**2 列紧凑 5H/7D 多池配额条**（含 `Gemini 4 Neon / Hydrogen / Flash`、`Claude / 3P`、`Argon`、`Carbon` 与退零再充能刷新动效）、单账号/全部刷新（可取消）、智能切高余量、真实平滑切号浮层、OAuth 登录添加（含直连 Google 接口风险二次确认开关，默认关闭）、导入当前账号、导入 `~/.antigravity_tools/accounts.json`、停用核验与二次确认移除。
+   - 页尾提供**默认折叠**的「客户端汉化与本地代理」面板，用于管理以下两个可选模块：
+     - **客户端简体中文汉化**（`i18n/zh-CN.json` 6,358 条精确词条，`i18n/i18n-runtime.js` 纯文案翻译，不改写 `Antigravity` 品牌名，不劫持 `document.title`）。
+     - **免 TUN 本地代理**（HTTP / SOCKS5 代理注入与连通性测试，受 `modules.json` 门控）。
 
-## 已彻底砍掉的部分
+## 已彻底剔除的内容
 
-- 顶栏全部 6 组注入按钮、悬停气泡、3 个大面板及全局 CSS（`#ag-topbar-host-fix` / `#ag-wco-spacer`）
-- 强制隐藏 Windows 菜单栏（`autoHideMenuBar` / `setMenuBarVisibility(false)`）与 `setTitleBarOverlay` 改写
-- 窗口关闭拦截（托盘常驻劫持）与 `storageManager` 全局补丁
-- 上下文监控、生成速度统计、历史 Token 账本、52 周热力图、API 费用估算与 Python 附件扫描
-- 低额度自动切号、ELV-57 配额对照表、ELV-52 Prompt Cache 保活实验
-- 上下文解锁 / 提示词增强 / 中文标题等所有二进制修补代码（`unlock/`）
-- CLI 启动器、独立 CLI 监视器及未签名 `.exe` 辅助程序（`cli-window-helper.exe`）
-- 主世界装饰器与 `fetch` / `XMLHttpRequest` / `history` 猴补丁拦截、500ms 高频轮询、联网自动更新
+- 顶栏所有按钮簇、浮层与 `#ag-topbar-host-fix` / `#ag-wco-spacer` / `setTitleBarOverlay`
+- 原生设置页多余的 3 个自定义标签（`Context Meter`、`压缩进度`、`输入框流光`）
+- 强制隐藏 Windows 菜单栏（`autoHideMenuBar` / `setMenuBarVisibility(false)`）
+- 拦截窗口关闭转系统托盘（`win.on('close')`）
+- 自动切号规则引擎、Prompt Cache 保活、每轮额度统计、本机消耗对照表、Token 历史账本、52 周热力图、费用估算、个人用量主页
+- 上下文解锁与二进制补丁（`meter-context-unlock.js`、`meter-enhance.js`、`unlock/`）
+- CLI 启动/监控、自动守卫、压缩续写、下一句预测、在线自动更新与未签名 `cli-window-helper.exe`
+- 所有主世界运行时劫持（`__JETSKI_LS_CLIENT_DECORATOR__`、`fetch` / `XMLHttpRequest` / `history` 补丁、500ms 高频轮询）
 
-## 兼容性
+## 目录与数据兼容
 
-- **零外部依赖**：仅使用 Node.js >= 22.4 内置模块与自带 ASAR 引擎，无需 `npm install`。
-- **无缝覆盖升级**：沿用 `%LOCALAPPDATA%\AntigravityContextMeter` 状态目录，直接继承已保存的 `accounts_v1.json` 账号列表、`modules.json` 汉化/代理配置与原版 `app.asar` 备份；安装时会自动原位清洗旧版 `0.8.x` 的所有注入与残留文件。
+完全复用 `%LOCALAPPDATA%\AntigravityContextMeter`（macOS/Linux 为对应状态目录）下的既有数据，不会破坏已保存账号与备份：
 
-## 快速开始
+- `accounts_v1.json` / `avatars/`
+- `modules.json`
+- `installation.json` / `backups/`
 
-### Windows 一键脚本
+## 安装与使用
 
-- **安装 / 覆盖升级**：先彻底退出 Antigravity（含系统托盘），再双击 `install.bat`
-- **卸载 / 无损还原**：先彻底退出 Antigravity，再双击 `uninstall.bat`
+需要 Node.js `>= 22.4.0`，零第三方 npm 依赖。安装前请**先完全退出 Antigravity 客户端**（含系统托盘）。
 
-### 命令行 (CLI)
+- **Windows 一键脚本**：双击 `install.bat` 安装/升级，双击 `uninstall.bat` 还原。
+- **命令行**：
 
-```bash
-# 环境预检
+```sh
 node cli.js check
-
-# 持久化安装（支持自定义路径 --path "<path-to-app.asar>"）
 node cli.js install
-
-# 查看磁盘与运行中窗口状态
 node cli.js status
-
-# 仅对开启 CDP 的运行中窗口免改盘热挂载
-node cli.js live
-
-# 一键无损还原原版 app.asar（或追加 --in-place 原位剥离）
-node cli.js restore
-
-# 在终端查看已保存账号与缓存额度
-node cli.js accounts
-
-# 管理可选汉化与免 TUN 代理（修改后需重启客户端生效）
-node cli.js modules
-node cli.js chinese:enable
-node cli.js chinese:disable
-node cli.js proxy:set http://127.0.0.1:7897
-node cli.js proxy:enable
-node cli.js proxy:disable
-node cli.js proxy:test
 ```
+
+其他常用命令：
+
+```sh
+node cli.js live                         # 向开启 CDP 的运行中窗口热注入（不改动 app.asar）
+node cli.js restore                      # 从备份精确还原 app.asar
+node cli.js restore --in-place           # 原位精准剥离补丁（同时清理 0.8.x / 0.9.x 遗留文件）
+node cli.js accounts                     # 查看已登记账号概览
+node cli.js modules                      # 查看汉化与代理模块状态
+node cli.js chinese:enable               # 开启简体中文汉化（重启生效）
+node cli.js chinese:disable              # 关闭汉化
+node cli.js proxy:set http://127.0.0.1:7890
+node cli.js proxy:enable
+node cli.js proxy:test
+node cli.js proxy:disable
+```
+
+自定义 `app.asar` 路径可通过 `--path "<path-to-app.asar>"` 指定。
 
 ## 开发与测试
 
-```bash
-# 重新打包渲染层（src/renderer/* -> meter-renderer.js）
-npm run build:renderer
-
-# 运行自动化测试（自动先构建渲染层，全部在临时目录隔离执行）
-npm test
+```sh
+npm run build:renderer   # 从 src/renderer/*.js 构建 meter-renderer.js
+npm test                 # 运行隔离临时目录单元测试（自动触发 build:renderer）
 ```
 
-## 开源致谢与许可
+## 开源许可
 
-本项目遵循 **MIT License**（见 [LICENSE](LICENSE)）：
-
-- 精简自 [elviscjn-cjn/antigravity-context-viewer](https://github.com/elviscjn-cjn/antigravity-context-viewer)（MIT License）。
-- Google OAuth2 回环授权与 CloudCode 额度接口参考自 [jlcodes99/vscode-antigravity-cockpit](https://github.com/jlcodes99/vscode-antigravity-cockpit)（MIT License）。
+MIT License — 详见 [LICENSE](./LICENSE)。上游基础代码源自 `antigravity-context-viewer`（MIT）。

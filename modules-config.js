@@ -50,7 +50,8 @@ const DEFAULT_CONFIG = {
   schemaVersion: SCHEMA_VERSION,
   modules: {
     meter: {
-      enabled: true
+      enabled: true,
+      directBackupAccountQuotaQueryEnabled: false
     },
     chinese: {
       enabled: false,
@@ -140,6 +141,11 @@ function validateModulesSchema(parsed) {
   for (const key of ['meter', 'chinese', 'proxy']) {
     if (mods[key] !== undefined && !isPlainObject(mods[key])) {
       return { ok: false, error: `配置文件中 modules.${key} 字段格式非法` };
+    }
+  }
+  if (mods.meter) {
+    if (mods.meter.directBackupAccountQuotaQueryEnabled !== undefined && typeof mods.meter.directBackupAccountQuotaQueryEnabled !== 'boolean') {
+      return { ok: false, error: 'modules.meter.directBackupAccountQuotaQueryEnabled 必须为布尔值' };
     }
   }
   if (mods.proxy) {

@@ -63,13 +63,26 @@ const RUNTIME_ADDITIONS = [
 const LEGACY_FILES_TO_REMOVE = [
   'install.js',
   'restore.js',
+  'autostart.js',
+  'host-guard.js',
+  'host-recovery.js',
+  'live-i18n.js',
+  'meter-autoguard.js',
   'meter-collector.js',
+  'meter-cli-adapter.js',
+  'meter-cli-companion.js',
   'meter-cli-launcher.js',
   'meter-cli-monitor.js',
+  'meter-cli-ui.js',
   'meter-context-unlock.js',
   'meter-enhance.js',
+  'meter-next-prompt.js',
+  'meter-rehydrate.js',
+  'meter-task-quota.js',
   'macos-binary-utils.js',
-  'attachment_scan.py'
+  'attachment_scan.py',
+  'autoguard/auto_guard_hook.js',
+  'rehydrate/rehydrate_after_compact.py'
 ];
 
 function clearAsarCache(archivePath) {

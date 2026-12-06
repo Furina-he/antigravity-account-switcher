@@ -143,12 +143,22 @@ function createLiveRequestHandler({ api, secret, getAllowedOrigins = null, onShu
           const { getSharedAccountsManager } = require('./meter-accounts');
           const mgr = getSharedAccountsManager({ origin: targetOrigin });
           await mgr.detectCurrentActiveAccount();
+          if (typeof mgr.hydrateMissingAvatars === 'function') {
+            try { await mgr.hydrateMissingAvatars({ localOnly: true }); } catch {}
+          }
           return sendJson(res, 200, mgr.getOverviewState());
         }
         if (req.url === '/accounts-action') {
-          const { getSharedAccountsManager, dispatchAccountsAction } = require('./meter-accounts');
+          const { getSharedAccountsManager, dispatchAccountsAction, fetchActiveHostQuotaSnapshot } = require('./meter-accounts');
           const mgr = getSharedAccountsManager({ origin: targetOrigin });
-          return sendJson(res, 200, await dispatchAccountsAction(mgr, request));
+          return sendJson(res, 200, await dispatchAccountsAction(mgr, request, {
+            requiresClientRestart: true,
+            canAutoRestart: false,
+            deferRestart: request?.deferRestart === true,
+            allowManualRestartPending: true,
+            persistOnVerifyMismatch: request?.persistOnVerifyMismatch !== false,
+            fetchActiveHostSnapshot: () => fetchActiveHostQuotaSnapshot({ origin: targetOrigin })
+          }));
         }
         if (req.url === '/quota') {
           const { getSharedAccountsManager, fetchActiveHostQuotaSnapshot } = require('./meter-accounts');
@@ -171,9 +181,29 @@ function createLiveRequestHandler({ api, secret, getAllowedOrigins = null, onShu
           const { loadModulesConfig, saveModulesConfig, inspectDiskModules, normalizeClientLanguage } = require('./modules-config');
           const cfg = loadModulesConfig();
           const mod = request?.name;
-          if (mod !== 'chinese' && mod !== 'proxy') return sendJson(res, 200, { ok: false, error: `不支持的模块: ${mod}` });
           const targetEnable = Boolean(request?.enable);
           const extra = request?.opts || {};
+          if (mod === 'meter') {
+            if (typeof extra.directBackupAccountQuotaQueryEnabled === 'boolean') {
+              cfg.modules.meter.directBackupAccountQuotaQueryEnabled = extra.directBackupAccountQuotaQueryEnabled;
+            } else if (extra.key === 'directBackupAccountQuotaQueryEnabled') {
+              cfg.modules.meter.directBackupAccountQuotaQueryEnabled = targetEnable;
+            } else {
+              return sendJson(res, 200, { ok: false, error: '未指定可修改的 meter 配置项' });
+            }
+            cfg.modules.meter.lastUpdated = new Date().toISOString();
+            saveModulesConfig(cfg);
+            return sendJson(res, 200, {
+              ok: true,
+              status: 'config_toggled',
+              data: cfg,
+              disk: inspectDiskModules(extra.asarPath || null),
+              runtime: buildRuntimeMeta(cfg),
+              restartRequired: false,
+              message: '已保存设置'
+            });
+          }
+          if (mod !== 'chinese' && mod !== 'proxy') return sendJson(res, 200, { ok: false, error: `不支持的模块: ${mod}` });
           const disk = inspectDiskModules(extra.asarPath || null);
           const ready = mod === 'chinese' ? Boolean(disk.chineseReady) : Boolean(disk.proxyReady);
           if (targetEnable && !ready) {

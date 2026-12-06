@@ -1,945 +1,1499 @@
-(function () {
-  'use strict';
+/**
+ * Antigravity Account Switcher — 渲染进程主入口 (src/renderer/main.js)
+ *
+ * 仅保留两处原版 v0.9.9 核心 UI 体验：
+ * 1. 左下角当前账号胶囊（ag-sidebar-account-host / popover / quota-portal，收敛原生设置按钮）
+ * 2. 原生设置弹窗同级「账号与额度」独立页（ag-cm-host-settings-accounts-nav / ag-cm-host-accounts-page）
+ *
+ * 零顶栏注入、零其他设置页标签、零 fetch/XHR/history 劫持、零高频轮询。
+ */
 
-  const SWITCHER_VERSION = '__VERSION__';
-  if (typeof location !== 'undefined') {
-    if ((location.protocol !== 'https:' && location.protocol !== 'http:') || location.hostname !== '127.0.0.1') {
+const METER_RENDERER_VERSION = (typeof __AG_SWITCHER_VERSION__ === 'string' && __AG_SWITCHER_VERSION__)
+  ? __AG_SWITCHER_VERSION__
+  : '1.0.0';
+
+const HIDE_EMAIL_STORAGE_KEY = 'ag_account_hide_email_v1';
+const SUPPORT_URL_DEFAULT = 'https://antigravity.google/support';
+
+// 若为热重载注入，先安全销毁旧实例并清理旧版残留节点
+try {
+  if (typeof window !== 'undefined' && typeof window.__agAccountSwitcherDispose === 'function') {
+    window.__agAccountSwitcherDispose();
+  }
+} catch { }
+try {
+  if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+    for (const staleId of [
+      'ag-account-switcher',
+      'ag-context-meter',
+      'ag-context-meter-radial-host',
+      'ag-topbar-host-fix',
+      'ag-wco-spacer',
+      'ag-cm-host-settings-nav',
+      'ag-cm-host-settings-compact-nav',
+      'ag-cm-host-settings-glow-nav',
+      'ag-cm-host-settings-page',
+      'ag-cm-host-compact-progress-page',
+      'ag-cm-host-composer-glow-page'
+    ]) {
+      try { document.getElementById(staleId)?.remove?.(); } catch { }
+    }
+  }
+} catch { }
+
+currentPanelLanguage = detectInitialPanelLanguage();
+
+// =========================================================================
+// 主题与宿主强调色实时同步（WCAG AA 对比度保护）
+// =========================================================================
+function setAttrIfChanged(el, attr, val) {
+  if (!el || typeof el.setAttribute !== 'function') return;
+  const s = String(val);
+  if (el.getAttribute(attr) !== s) el.setAttribute(attr, s);
+}
+
+function removeAttrIfPresent(el, attr) {
+  if (!el || typeof el.removeAttribute !== 'function') return;
+  if (typeof el.hasAttribute !== 'function' || el.hasAttribute(attr)) {
+    el.removeAttribute(attr);
+  }
+}
+
+function setStylePropIfChanged(el, prop, val) {
+  if (!el || !el.style || typeof el.style.setProperty !== 'function') return;
+  const s = String(val || '').trim();
+  const cur = typeof el.style.getPropertyValue === 'function' ? el.style.getPropertyValue(prop).trim() : '';
+  if (!s) {
+    if (cur && typeof el.style.removeProperty === 'function') el.style.removeProperty(prop);
+    return;
+  }
+  if (cur !== s) el.style.setProperty(prop, s);
+}
+
+function normalizeHex(raw) {
+  const s = String(raw || '').trim();
+  const m6 = s.match(/^#([0-9a-f]{6})$/i);
+  if (m6) return '#' + m6[1].toLowerCase();
+  const m3 = s.match(/^#([0-9a-f]{3})$/i);
+  if (m3) {
+    return '#' + m3[1].split('').map((c) => c + c).join('').toLowerCase();
+  }
+  const mRgb = s.match(/^rgba?\(\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})/i);
+  if (mRgb) {
+    const toHex = (n) => Math.max(0, Math.min(255, Number(n) || 0)).toString(16).padStart(2, '0');
+    return `#${toHex(mRgb[1])}${toHex(mRgb[2])}${toHex(mRgb[3])}`;
+  }
+  return '';
+}
+
+function resolveCssColorToHex(expr) {
+  const direct = normalizeHex(expr);
+  if (direct) return direct;
+  try {
+    if (typeof document === 'undefined' || !document.createElement || typeof getComputedStyle !== 'function') return '';
+    const probe = document.createElement('span');
+    probe.style.cssText = 'position:fixed;left:-9999px;top:-9999px;visibility:hidden;pointer-events:none;';
+    probe.style.color = expr;
+    (document.body || document.documentElement)?.appendChild?.(probe);
+    const resolved = getComputedStyle(probe)?.color || '';
+    probe.remove?.();
+    return normalizeHex(resolved);
+  } catch {
+    return '';
+  }
+}
+
+function parseRgbFromHex(hex) {
+  const h = normalizeHex(hex) || '#3274f6';
+  return [
+    parseInt(h.slice(1, 3), 16),
+    parseInt(h.slice(3, 5), 16),
+    parseInt(h.slice(5, 7), 16)
+  ];
+}
+
+function interpolateHex(hexA, hexB, ratio) {
+  const tVal = Math.max(0, Math.min(1, Number(ratio) || 0));
+  const [r1, g1, b1] = parseRgbFromHex(hexA);
+  const [r2, g2, b2] = parseRgbFromHex(hexB);
+  const mix = (a, b) => Math.round(a + (b - a) * tVal).toString(16).padStart(2, '0');
+  return `#${mix(r1, r2)}${mix(g1, g2)}${mix(b1, b2)}`;
+}
+
+function computeSrgbRelativeLuminance(hex) {
+  const [r, g, b] = parseRgbFromHex(hex).map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function computeContrastRatio(hexA, hexB) {
+  const la = computeSrgbRelativeLuminance(hexA);
+  const lb = computeSrgbRelativeLuminance(hexB);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+function computeAccentContrastTokens(accentHex, activeTheme = 'dark') {
+  const safeAccent = normalizeHex(accentHex) || '#3274f6';
+  const isLight = activeTheme === 'light';
+  const lum = computeSrgbRelativeLuminance(safeAccent);
+  const whiteContrast = computeContrastRatio(safeAccent, '#ffffff');
+  const darkContrast = computeContrastRatio(safeAccent, '#111114');
+  const fg = whiteContrast >= 4.5 || whiteContrast >= darkContrast ? '#ffffff' : '#111114';
+  const knob = lum > 0.68 ? '#18181b' : '#ffffff';
+
+  let border = safeAccent;
+  if (isLight && lum > 0.76) border = interpolateHex(safeAccent, '#18181b', 0.24);
+  else if (!isLight && lum < 0.14) border = interpolateHex(safeAccent, '#ffffff', 0.28);
+
+  let textColor = safeAccent;
+  const surfaceBg = isLight ? '#ffffff' : '#181818';
+  const targetMix = isLight ? '#111114' : '#ffffff';
+  if (computeContrastRatio(textColor, surfaceBg) < 4.5) {
+    for (let step = 1; step <= 10; step += 1) {
+      const candidate = interpolateHex(safeAccent, targetMix, step * 0.1);
+      textColor = candidate;
+      if (computeContrastRatio(candidate, surfaceBg) >= 4.5) break;
+    }
+  }
+  return { accent: safeAccent, fg, border, knob, text: textColor };
+}
+
+function resolveHostThemeMode() {
+  try {
+    if (typeof document !== 'undefined') {
+      const rootEl = document.documentElement;
+      const bodyEl = document.body;
+      const attr = String(
+        rootEl?.getAttribute?.('data-theme')
+        || bodyEl?.getAttribute?.('data-theme')
+        || ''
+      ).trim().toLowerCase();
+      if (attr === 'light' || attr === 'dark') return attr;
+      if (rootEl?.classList?.contains?.('light') || bodyEl?.classList?.contains?.('light')) return 'light';
+      if (rootEl?.classList?.contains?.('dark') || bodyEl?.classList?.contains?.('dark')) return 'dark';
+      if (typeof getComputedStyle === 'function' && bodyEl) {
+        const bgHex = normalizeHex(getComputedStyle(bodyEl)?.backgroundColor || '');
+        if (bgHex) {
+          return computeSrgbRelativeLuminance(bgHex) > 0.45 ? 'light' : 'dark';
+        }
+      }
+    }
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    }
+  } catch { }
+  return 'dark';
+}
+
+function resolveHostAccentColor() {
+  const isValidHex = (h) => Boolean(h && /^#[0-9a-f]{6}$/i.test(h));
+  const isNeutral = (h) => !isValidHex(h) || h === '#000000' || h === '#ffffff';
+  try {
+    if (typeof document !== 'undefined') {
+      const inlinePrimary = document.documentElement?.style?.getPropertyValue?.('--primary')
+        || document.body?.style?.getPropertyValue?.('--primary')
+        || '';
+      const inlineHex = resolveCssColorToHex(inlinePrimary);
+      if (isValidHex(inlineHex)) return inlineHex;
+      if (typeof getComputedStyle === 'function') {
+        const styles = [
+          document.documentElement ? getComputedStyle(document.documentElement) : null,
+          document.body ? getComputedStyle(document.body) : null
+        ].filter(Boolean);
+        for (const st of styles) {
+          for (const vn of ['--primary', '--color-primary']) {
+            const hex = resolveCssColorToHex(st.getPropertyValue(vn));
+            if (isValidHex(hex)) return hex;
+          }
+        }
+        for (const st of styles) {
+          for (const vn of ['--accent', '--color-accent', '--vscode-button-background', '--vscode-focusBorder', '--ring']) {
+            const hex = resolveCssColorToHex(st.getPropertyValue(vn));
+            if (!isNeutral(hex)) return hex;
+          }
+        }
+      }
+    }
+  } catch { }
+  return '#3274f6';
+}
+
+let cachedThemeVars = { theme: 'dark', tokens: computeAccentContrastTokens('#3274f6', 'dark'), hostBg: '' };
+let sidebarAccountCtrl = null;
+let hostSettingsCtrl = null;
+let accountSwitchOverlayCtrl = null;
+
+function refreshCachedThemeVars() {
+  const theme = resolveHostThemeMode();
+  const accent = resolveHostAccentColor();
+  const tokens = computeAccentContrastTokens(accent, theme);
+  let hostBg = '';
+  try {
+    if (typeof document !== 'undefined' && document.body && typeof getComputedStyle === 'function') {
+      hostBg = normalizeHex(getComputedStyle(document.body)?.backgroundColor || '');
+    }
+  } catch { }
+  cachedThemeVars = { theme, tokens, hostBg };
+  return cachedThemeVars;
+}
+
+function syncHostSettingsThemeAttrs(targetNode = null) {
+  const info = refreshCachedThemeVars();
+  const targets = targetNode
+    ? [targetNode]
+    : [
+        hostSettingsCtrl?.getAccountsPageHost?.(),
+        sidebarAccountCtrl?.getHostElement?.(),
+        accountSwitchOverlayCtrl?.getHostElement?.()
+      ].filter(Boolean);
+  if (!targets.length) return;
+  const toneAttr = info.theme === 'light' ? 'light' : '';
+  for (const target of targets) {
+    try {
+      setAttrIfChanged(target, 'data-theme', info.theme);
+      if (toneAttr) setAttrIfChanged(target, 'data-panel-tone', toneAttr);
+      else removeAttrIfPresent(target, 'data-panel-tone');
+      setStylePropIfChanged(target, '--ag-host-bg', info.hostBg);
+      setStylePropIfChanged(target, '--ag-host-accent', info.tokens.accent);
+      setStylePropIfChanged(target, '--ag-accent', info.tokens.accent);
+      setStylePropIfChanged(target, '--ag-host-accent-fg', info.tokens.fg);
+      setStylePropIfChanged(target, '--ag-host-accent-border', info.tokens.border);
+      setStylePropIfChanged(target, '--ag-host-accent-knob', info.tokens.knob);
+      setStylePropIfChanged(target, '--ag-host-accent-text', info.tokens.text);
+    } catch { }
+  }
+}
+
+// =========================================================================
+// IPC / Live-HTTP 双向桥接（不篡改任何原生全局 API）
+// =========================================================================
+function getLiveBridgeConfig() {
+  try {
+    const b = (typeof window !== 'undefined' && window.__AG_METER_LIVE_BRIDGE__) || null;
+    if (b && typeof b.url === 'string' && b.url && typeof b.token === 'string' && b.token) {
+      return b;
+    }
+  } catch { }
+  return null;
+}
+
+async function callLiveBridge(endpoint, body = {}) {
+  const b = getLiveBridgeConfig();
+  if (!b || typeof fetch !== 'function') {
+    throw new Error('后端桥接未就绪');
+  }
+  const resp = await fetch(`${b.url.replace(/\/+$/, '')}${endpoint}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-AG-Live-Token': b.token
+    },
+    body: JSON.stringify(body || {})
+  });
+  return resp.json();
+}
+
+const api = {
+  async getAccountsOverview() {
+    if (typeof window?.contextMeterAPI?.getAccountsOverview === 'function') {
+      return window.contextMeterAPI.getAccountsOverview();
+    }
+    return callLiveBridge('/accounts-overview', {});
+  },
+  async accountsAction(payload) {
+    if (typeof window?.contextMeterAPI?.accountsAction === 'function') {
+      return window.contextMeterAPI.accountsAction(payload || {});
+    }
+    return callLiveBridge('/accounts-action', payload || {});
+  },
+  async getQuota(opts) {
+    if (typeof window?.contextMeterAPI?.getQuota === 'function') {
+      return window.contextMeterAPI.getQuota(opts);
+    }
+    return callLiveBridge('/quota', opts || {});
+  },
+  async getModulesStatus() {
+    if (typeof window?.contextMeterAPI?.getModulesStatus === 'function') {
+      return window.contextMeterAPI.getModulesStatus();
+    }
+    return callLiveBridge('/modules-status', {});
+  },
+  async toggleModule(name, enable, opts) {
+    if (typeof window?.contextMeterAPI?.toggleModule === 'function') {
+      return window.contextMeterAPI.toggleModule(name, enable, opts || {});
+    }
+    return callLiveBridge('/toggle-module', { name, enable, opts: opts || {} });
+  },
+  async testProxy(proxyUrl) {
+    if (typeof window?.contextMeterAPI?.testProxy === 'function') {
+      return window.contextMeterAPI.testProxy(proxyUrl);
+    }
+    return callLiveBridge('/test-proxy', { proxyUrl });
+  },
+  async restartHost() {
+    if (typeof window?.contextMeterAPI?.restartHost === 'function') {
+      return window.contextMeterAPI.restartHost();
+    }
+    return { ok: true, supported: false };
+  },
+  openExternal(url) {
+    const clean = String(url || '').trim();
+    if (!clean) return;
+    if (typeof window?.contextMeterAPI?.openExternal === 'function') {
+      void window.contextMeterAPI.openExternal(clean);
       return;
     }
+    try { window.open?.(clean, '_blank', 'noopener,noreferrer'); } catch { }
   }
+};
 
-  // 清理旧实例（含旧版 antigravity-context-viewer 0.8.x 遗留的顶栏容器与全局样式）
-  try { globalThis.__AGAccountSwitcher?.dispose?.(); } catch {}
-  try { globalThis.__AGContextMeter?.dispose?.(); } catch {}
+// =========================================================================
+// 渲染状态管理
+// =========================================================================
+let disposed = false;
+let hideAccountEmail = false;
+try {
+  if (typeof localStorage !== 'undefined') {
+    hideAccountEmail = localStorage.getItem(HIDE_EMAIL_STORAGE_KEY) === '1';
+  }
+} catch { }
+
+const accountsUiState = {
+  overview: { accounts: [], activeAccountEmail: null },
+  toolsPreview: null,
+  busy: false,
+  feedback: '',
+  feedbackTone: 'idle'
+};
+
+const quotaState = {
+  snapshot: null,
+  planStatus: null,
+  error: null
+};
+
+const modulesState = {
+  directBackupAccountQuotaQueryEnabled: false,
+  chineseEnabled: false,
+  chineseNeedsRestart: false,
+  proxyEnabled: false,
+  proxyUrl: 'http://127.0.0.1:7890',
+  proxyNeedsRestart: false,
+  proxyInputDirty: false,
+  proxyTesting: false,
+  proxyStatusText: '',
+  saving: false
+};
+
+const refreshingAccountEmails = new Set();
+let accountSwitchRestartTriggered = false;
+let pendingDirectPersistPromise = null;
+let nsHostToastText = '';
+let nsHostToastTimer = null;
+
+function showNativeSettingsToast(msg) {
+  const clean = String(msg || '').trim();
+  if (!clean) return;
+  nsHostToastText = clean;
+  if (nsHostToastTimer) clearTimeout(nsHostToastTimer);
+  nsHostToastTimer = setTimeout(() => {
+    nsHostToastText = '';
+  }, 3100);
+  if (hostSettingsCtrl?.isHostPageSelected?.()) {
+    hostSettingsCtrl.renderPage?.();
+  } else {
+    showFeedbackToast(clean, { durationMs: 3000 });
+  }
+}
+
+function renderAllUi(forceSidebar = false) {
+  if (disposed) return;
+  try { sidebarAccountCtrl?.render?.(forceSidebar); } catch { }
+  try { hostSettingsCtrl?.renderPage?.(); } catch { }
+}
+
+function toggleHideAccountEmail(forceVal = null) {
+  hideAccountEmail = typeof forceVal === 'boolean' ? forceVal : !hideAccountEmail;
   try {
-    document.querySelectorAll('#ag-account-switcher, #ag-context-meter, #ag-wco-spacer, #ag-topbar-host-fix').forEach(n => {
-      try { n.remove(); } catch {}
-    });
-  } catch {}
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(HIDE_EMAIL_STORAGE_KEY, hideAccountEmail ? '1' : '0');
+    }
+  } catch { }
+  renderAllUi(true);
+}
 
-  const CORE_POOL_LABELS = {
-    shared_gemini_main: 'Hydrogen',
-    shared_3p_pool: 'Claude / 3P',
-    shared_gemini_argon: 'Argon',
-    shared_gemini_carbon: 'Carbon'
-  };
-
-  const host = document.createElement('div');
-  host.id = 'ag-account-switcher';
-  host.setAttribute('data-dock', 'floating');
-  host.setAttribute('data-theme', 'dark');
-  const shadow = host.attachShadow({ mode: 'open' });
-  shadow.innerHTML = `<style>__STYLE__</style>__TEMPLATE__`;
-
-  const $ = id => shadow.getElementById(id);
-
-  const state = {
-    disposed: false,
-    open: false,
-    settingsOpen: false,
-    busy: false,
-    refreshing: false,
-    overview: null,
-    toolsPreview: null,
-    modules: null,
-    feedback: '',
-    feedbackTone: 'info',
-    settingsNote: '',
-    settingsTone: '',
-    removeTarget: null,
-    lastHostSyncAt: 0
-  };
-
-  // ===== 后端通信（优先 Electron IPC，其次 live-host 回环桥接） =====
-  function getLiveBridge() {
-    const live = globalThis.__AGContextMeterLive;
-    return live && live.port && live.token ? live : null;
+function applyModulesResponse(res) {
+  if (!res || !res.data || !res.data.modules) return;
+  const mods = res.data.modules;
+  const rt = res.runtime || {};
+  modulesState.directBackupAccountQuotaQueryEnabled = mods.meter?.directBackupAccountQuotaQueryEnabled === true;
+  modulesState.chineseEnabled = Boolean(mods.chinese?.enabled && String(mods.chinese?.language || '').toLowerCase() !== 'en');
+  modulesState.chineseNeedsRestart = Boolean(rt.chineseNeedsRestart);
+  modulesState.proxyEnabled = Boolean(mods.proxy?.enabled);
+  if (!modulesState.proxyInputDirty && typeof mods.proxy?.proxyUrl === 'string' && mods.proxy.proxyUrl.trim()) {
+    modulesState.proxyUrl = mods.proxy.proxyUrl.trim();
   }
+  modulesState.proxyNeedsRestart = Boolean(rt.proxyNeedsRestart);
+}
 
-  async function postLive(route, body = {}) {
-    const live = getLiveBridge();
-    if (!live) throw new Error('本地桥接不可用');
-    const res = await fetch(`http://127.0.0.1:${live.port}${route}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-AG-Context-Token': live.token
-      },
-      body: JSON.stringify({ origin: location.origin, ...(body || {}) })
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.json();
-  }
-
-  function hasIpc(method) {
-    return typeof globalThis.contextMeterAPI?.[method] === 'function';
-  }
-
-  async function callApi(ipcMethod, liveRoute, liveBody = {}, ipcArgs = []) {
-    const live = getLiveBridge();
-    const bootVer = globalThis.__AGContextMeterBootBackend?.backendVersion || null;
-    const preferLive = Boolean(live && live.version === SWITCHER_VERSION && bootVer !== SWITCHER_VERSION);
-
-    if (preferLive) {
-      try { return await postLive(liveRoute, liveBody); } catch {}
+async function refreshModulesStatus() {
+  try {
+    const res = await api.getModulesStatus();
+    if (res?.ok) {
+      applyModulesResponse(res);
+      renderAllUi();
     }
-    if (hasIpc(ipcMethod)) {
-      return globalThis.contextMeterAPI[ipcMethod](...ipcArgs);
-    }
-    if (live) {
-      return postLive(liveRoute, liveBody);
-    }
-    return { ok: false, error: '未连接到插件后台，请重启 Antigravity 后重试。' };
-  }
-
-  // ===== 主题跟随（纯只读探测，不修改宿主样式） =====
-  function parseLuminance(colorStr) {
-    if (!colorStr || typeof colorStr !== 'string') return null;
-    const s = colorStr.trim();
-    const hex = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
-    if (hex) {
-      const h = hex[1].length === 3 ? hex[1].split('').map(c => c + c).join('') : hex[1];
-      const r = parseInt(h.slice(0, 2), 16);
-      const g = parseInt(h.slice(2, 4), 16);
-      const b = parseInt(h.slice(4, 6), 16);
-      return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    }
-    const rgb = s.match(/rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)/i);
-    if (rgb) {
-      return (0.299 * Number(rgb[1]) + 0.587 * Number(rgb[2]) + 0.114 * Number(rgb[3])) / 255;
-    }
+    return res;
+  } catch {
     return null;
   }
+}
 
-  function detectTheme() {
-    try {
-      const body = document.body;
-      const docEl = document.documentElement;
-      if (body?.classList?.contains('light') || body?.classList?.contains('theme-light') || docEl?.classList?.contains('light')) return 'light';
-      if (body?.classList?.contains('dark') || body?.classList?.contains('theme-dark') || docEl?.classList?.contains('dark')) return 'dark';
-      if (docEl?.style?.colorScheme === 'light') return 'light';
-      if (docEl?.style?.colorScheme === 'dark') return 'dark';
-      if (typeof getComputedStyle === 'function' && (body || docEl)) {
-        const cs = getComputedStyle(body || docEl);
-        const lum = parseLuminance(cs.getPropertyValue('--background') || cs.backgroundColor);
-        if (lum !== null) return lum > 0.55 ? 'light' : 'dark';
-      }
-      if (typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: light)').matches) return 'light';
-    } catch {}
-    return 'dark';
+function syncActiveQuotaSnapshotFromOverview(overview, refreshedEmail = '') {
+  const accts = Array.isArray(overview?.accounts) ? overview.accounts : [];
+  const norm = String(refreshedEmail || '').trim().toLowerCase();
+  const target = (norm ? accts.find((a) => a && String(a.email || '').trim().toLowerCase() === norm) : null)
+    || accts.find((a) => a && a.isActive)
+    || null;
+  if (target?.quotaSnapshot && Array.isArray(target.quotaSnapshot.pools) && target.quotaSnapshot.pools.length > 0) {
+    quotaState.snapshot = target.quotaSnapshot;
+    quotaState.error = null;
   }
+}
 
-  function syncTheme() {
-    if (state.disposed) return;
-    host.setAttribute('data-theme', detectTheme());
-  }
-
-  // ===== 左下角账号区挂载（绝不改动顶栏、绝不改动原生节点样式/事件） =====
-  function findSidebarBottomAnchor() {
-    try {
-      const navs = Array.from(document.querySelectorAll('div[role="navigation"], aside, nav'));
-      const nav = navs.find(el => {
-        if (!el || el === host || host.contains(el)) return false;
-        const r = el.getBoundingClientRect?.();
-        return r && r.width >= 40 && r.width <= 460 && r.height >= 160 && r.left <= 24;
-      });
-      if (!nav) return null;
-
-      const navRect = nav.getBoundingClientRect();
-      const bottomZoneTop = navRect.bottom - 180;
-
-      // 1. 优先匹配左下角原生的账号/个人资料/设置按钮
-      const exactBtns = Array.from(nav.querySelectorAll(
-        'button[data-testid*="account"], button[data-testid*="profile"], button[data-testid*="user"], button[data-testid="settings-button"], a[data-testid*="account"]'
-      )).filter(b => {
-        if (b.closest?.('#ag-account-switcher')) return false;
-        const r = b.getBoundingClientRect?.();
-        return r && r.height > 0 && r.bottom >= bottomZoneTop;
-      });
-      if (exactBtns.length > 0) {
-        // 选最靠上方的一个作为插入基准（紧贴账号/设置区）
-        exactBtns.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
-        const refBtn = exactBtns[0];
-        if (refBtn.parentElement && refBtn.parentElement !== nav) {
-          return { nav, parent: refBtn.parentElement, before: refBtn, width: navRect.width };
-        }
-        return { nav, parent: nav, before: refBtn, width: navRect.width };
-      }
-
-      // 2. 次优：按底部按钮可见文本匹配（邮箱 / Account / 账户 / Settings / 设置）
-      const activeEmail = (state.overview?.activeAccountEmail || '').toLowerCase();
-      const bottomBtns = Array.from(nav.querySelectorAll('button, a, [role="button"]')).filter(b => {
-        if (b.closest?.('#ag-account-switcher')) return false;
-        const r = b.getBoundingClientRect?.();
-        if (!r || r.height <= 0 || r.bottom < bottomZoneTop) return false;
-        const txt = (b.textContent || '').trim().toLowerCase();
-        const aria = (b.getAttribute?.('aria-label') || '').trim().toLowerCase();
-        const combined = `${txt} ${aria}`;
-        if (activeEmail && combined.includes(activeEmail)) return true;
-        if (/@[a-z0-9.-]+\.[a-z]{2,}/i.test(txt)) return true;
-        return /\b(account|profile|settings)\b|账户|账号|设置/.test(combined);
-      });
-      if (bottomBtns.length > 0) {
-        bottomBtns.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
-        const refBtn = bottomBtns[0];
-        return { nav, parent: refBtn.parentElement || nav, before: refBtn, width: navRect.width };
-      }
-
-      // 3. 兜底：侧边栏最底部的直接子容器
-      const lastChild = nav.lastElementChild;
-      if (lastChild && lastChild !== host && lastChild.tagName === 'DIV') {
-        const lr = lastChild.getBoundingClientRect?.();
-        if (lr && lr.bottom >= navRect.bottom - 24 && lr.height <= 180) {
-          return { nav, parent: lastChild, before: lastChild.firstElementChild || null, width: navRect.width };
-        }
-      }
-      return { nav, parent: nav, before: null, width: navRect.width };
-    } catch {
-      return null;
+async function refreshAccountsOverview({ silent = false } = {}) {
+  try {
+    const ov = await api.getAccountsOverview();
+    if (ov && Array.isArray(ov.accounts)) {
+      accountsUiState.overview = ov;
+      if (!quotaState.snapshot) syncActiveQuotaSnapshotFromOverview(ov);
+      renderAllUi();
+      return ov;
+    }
+    if (!silent && ov?.error) {
+      accountsUiState.feedback = translateBackendText(ov.error);
+      accountsUiState.feedbackTone = 'error';
+      renderAllUi();
+    }
+  } catch (e) {
+    if (!silent) {
+      accountsUiState.feedback = translateBackendText(e?.message || t('accounts.actionFail'));
+      accountsUiState.feedbackTone = 'error';
+      renderAllUi();
     }
   }
+  return accountsUiState.overview;
+}
 
-  let observedNav = null;
-  let navResizeObserver = null;
+async function previewAntigravityTools() {
+  try {
+    const res = await api.accountsAction({ action: 'preview_tools' });
+    if (res && typeof res === 'object') {
+      accountsUiState.toolsPreview = res;
+      hostSettingsCtrl?.renderPage?.();
+    }
+  } catch { }
+}
 
-  function ensureDocked() {
-    if (state.disposed) return;
-    const anchor = findSidebarBottomAnchor();
-    if (anchor && anchor.parent) {
-      if (host.parentElement !== anchor.parent) {
-        if (anchor.before && anchor.before.parentElement === anchor.parent) {
-          anchor.parent.insertBefore(host, anchor.before);
-        } else {
-          anchor.parent.appendChild(host);
-        }
+async function syncQuotaFromHost(force = false, opts = {}) {
+  try {
+    const res = await api.getQuota({ force: Boolean(force), manual: Boolean(opts.manual) });
+    if (res?.ok) {
+      if (res.data?.snapshot) {
+        quotaState.snapshot = res.data.snapshot;
+        quotaState.planStatus = res.data.planStatus || res.data.snapshot.planStatus || null;
+        quotaState.error = null;
       }
-      host.setAttribute('data-dock', 'sidebar');
-      host.setAttribute('data-compact', anchor.width < 116 ? 'true' : 'false');
-      if (typeof ResizeObserver === 'function' && anchor.nav && anchor.nav !== observedNav) {
-        observedNav = anchor.nav;
-        try {
-          if (!navResizeObserver) navResizeObserver = new ResizeObserver(() => scheduleDock());
-          navResizeObserver.disconnect();
-          navResizeObserver.observe(anchor.nav);
-        } catch {}
+      if (res.overview && Array.isArray(res.overview.accounts)) {
+        accountsUiState.overview = res.overview;
       }
+      renderAllUi();
+      return res;
+    }
+    quotaState.error = res?.error || t('accounts.actionFail');
+    return res;
+  } catch (e) {
+    quotaState.error = e?.message || t('accounts.actionFail');
+    return { ok: false, error: quotaState.error };
+  }
+}
+
+async function performAccountAction(action, extra = {}) {
+  const isRefreshOnly = action === 'refresh_quota' || action === 'verify_account' || action === 'oauth_cancel' || action === 'preview_tools';
+  if (!isRefreshOnly) {
+    accountsUiState.busy = true;
+    renderAllUi();
+  }
+  try {
+    const out = await api.accountsAction({ action, ...(extra || {}) });
+    if (out?.overview && Array.isArray(out.overview.accounts)) {
+      accountsUiState.overview = out.overview;
+    }
+    return out;
+  } catch (e) {
+    return { ok: false, error: e?.message || t('accounts.actionFail') };
+  } finally {
+    if (!isRefreshOnly) {
+      accountsUiState.busy = false;
+    }
+    renderAllUi();
+  }
+}
+
+async function setDirectGoogleApiEnabled(nextVal, { persist = true } = {}) {
+  const prev = modulesState.directBackupAccountQuotaQueryEnabled;
+  modulesState.directBackupAccountQuotaQueryEnabled = Boolean(nextVal);
+  renderAllUi();
+  if (!persist) return { ok: true };
+  const p = api.toggleModule('meter', Boolean(nextVal), {
+    key: 'directBackupAccountQuotaQueryEnabled',
+    directBackupAccountQuotaQueryEnabled: Boolean(nextVal)
+  }).then((res) => {
+    if (res?.ok) {
+      applyModulesResponse(res);
     } else {
-      const fallback = document.body || document.documentElement;
-      if (fallback && host.parentElement !== fallback) {
-        fallback.appendChild(host);
+      modulesState.directBackupAccountQuotaQueryEnabled = prev;
+    }
+    renderAllUi();
+    return res;
+  }).catch((err) => {
+    modulesState.directBackupAccountQuotaQueryEnabled = prev;
+    renderAllUi();
+    return { ok: false, error: err?.message || t('msg.unknownErr') };
+  }).finally(() => {
+    if (pendingDirectPersistPromise === p) pendingDirectPersistPromise = null;
+  });
+  pendingDirectPersistPromise = p;
+  return p;
+}
+
+// =========================================================================
+// 核心交互闭环（与 v0.9.9 保持一致）
+// =========================================================================
+function openPluginAccountsTab(opts = {}) {
+  if (hostSettingsCtrl && typeof hostSettingsCtrl.openHostAccountsPage === 'function') {
+    const res = hostSettingsCtrl.openHostAccountsPage({
+      autoOpenHost: opts.autoOpenHost !== false,
+      onResolved: () => {
+        void refreshAccountsOverview({ silent: true });
+        void refreshModulesStatus();
+        void previewAntigravityTools();
       }
-      host.setAttribute('data-dock', 'floating');
-      host.setAttribute('data-compact', 'false');
-      if (navResizeObserver && observedNav) {
-        observedNav = null;
-        try { navResizeObserver.disconnect(); } catch {}
+    });
+    if (res?.ok || res?.pending) {
+      void refreshAccountsOverview({ silent: true });
+      void refreshModulesStatus();
+      void previewAntigravityTools();
+      return res;
+    }
+  }
+  return { ok: false };
+}
+
+function openNativeHostAccountSettings() {
+  try {
+    hostSettingsCtrl?.deactivateHostPage?.();
+    if (!hostSettingsCtrl?.isHostModalOpen?.()) {
+      const btn = document.querySelector?.('[data-testid="settings-button"]');
+      if (btn && typeof btn.click === 'function') {
+        const wasHidden = Boolean(btn.hidden);
+        try { if (wasHidden) btn.hidden = false; btn.click(); } finally { if (wasHidden) btn.hidden = true; }
       }
     }
-    if (state.open) positionPopover();
+  } catch { }
+}
+
+async function triggerSmoothAccountSwitch(targetEmail) {
+  const cleanEmail = String(targetEmail || '').trim();
+  if (!cleanEmail) return { ok: false, error: t('accounts.actionFail') };
+  if (accountsUiState.busy || accountSwitchRestartTriggered) {
+    const busyMsg = t('sidebarAccount.busyBlocked');
+    showNativeSettingsToast(busyMsg);
+    return { ok: false, busy: true, error: busyMsg };
   }
 
-  function positionPopover() {
-    const pop = $('sw-popover');
-    const trig = $('sw-trigger');
-    if (!pop || pop.hidden || !trig?.getBoundingClientRect) return;
-    const tr = trig.getBoundingClientRect();
-    const vw = window.innerWidth || 1280;
-    const vh = window.innerHeight || 800;
-    const popW = Math.min(348, vw - 24);
-    const isCompact = host.getAttribute('data-compact') === 'true';
+  const ov = accountsUiState.overview || { accounts: [] };
+  const accts = Array.isArray(ov.accounts) ? ov.accounts : [];
+  const activeAcc = accts.find((a) => a && a.isActive) || null;
+  const matchedAcc = accts.find((a) => a && String(a.email || '').trim().toLowerCase() === cleanEmail.toLowerCase()) || null;
+  const fromLabel = activeAcc
+    ? (hideAccountEmail ? (activeAcc.maskedEmail || activeAcc.email) : activeAcc.email)
+    : t('sidebarAccount.unsigned');
+  const displayLabel = hideAccountEmail ? (matchedAcc?.maskedEmail || cleanEmail) : cleanEmail;
 
-    let left = isCompact ? tr.right + 8 : tr.left;
-    left = Math.max(12, Math.min(vw - popW - 12, Math.round(left)));
+  accountSwitchOverlayCtrl?.show?.({
+    phase: 'switching',
+    email: cleanEmail,
+    fromEmail: activeAcc?.email || '',
+    title: t('accountsPage.switchOverlayTitle'),
+    detail: `${fromLabel} → ${displayLabel}`
+  });
 
-    const bottom = isCompact
-      ? Math.max(12, Math.round(vh - tr.bottom))
-      : Math.max(12, Math.round(vh - tr.top + 8));
+  const out = await performAccountAction('switch', {
+    email: cleanEmail,
+    deferRestart: true
+  });
 
-    pop.style.left = `${left}px`;
-    pop.style.bottom = `${bottom}px`;
-    pop.style.top = 'auto';
-    pop.style.maxHeight = `${Math.max(220, vh - bottom - 16)}px`;
+  if (out && out.ok === true && out.verifiedEffective === true && !out.restartPending) {
+    const doneMsg = translateBackendText(out.message || t('accountsPage.switchOverlayDone'));
+    accountSwitchOverlayCtrl?.show?.({
+      phase: 'done',
+      email: cleanEmail,
+      fromEmail: activeAcc?.email || '',
+      title: t('accountsPage.switchOverlayDone'),
+      detail: displayLabel,
+      autoDismissMs: 1400
+    });
+    showNativeSettingsToast(doneMsg);
+    void syncQuotaFromHost(true, { manual: false });
+    return { ...out, overlayMode: 'verified_switched' };
   }
 
-  // ===== 额度格式化 =====
-  function getVisiblePools(acc) {
-    const raw = Array.isArray(acc?.quotaSnapshot?.pools) ? acc.quotaSnapshot.pools : [];
-    const out = [];
-    for (const p of raw) {
-      if (!p || !CORE_POOL_LABELS[p.poolKey]) continue;
-      if (p.poolKey === 'shared_gemini_carbon') {
-        if (p.noPermission) continue;
-        const hasVal = (Array.isArray(p.buckets) && p.buckets.some(b => b && b.remainingFraction != null && Number.isFinite(Number(b.remainingFraction))))
-          || (p.remainingFraction != null && Number.isFinite(Number(p.remainingFraction)));
-        if (!hasVal) continue;
-      }
-      out.push(p);
-    }
+  if (out?.cancelled) {
+    accountSwitchOverlayCtrl?.hide?.();
     return out;
   }
 
-  function formatBucketPct(b) {
-    if (!b) return '—';
-    if (b.percentText && b.percentText !== '未知') return b.percentText;
-    if (b.remainingFraction != null && Number.isFinite(Number(b.remainingFraction))) {
-      return `${Math.round(Number(b.remainingFraction) * 100)}%`;
-    }
-    return '—';
-  }
-
-  function formatPoolSummary(pool) {
-    if (pool.noPermission) return { text: '无权限', frac: null, level: 'muted', tip: pool.unavailabilityReason || '当前套餐无权限' };
-    const buckets = Array.isArray(pool.buckets) ? pool.buckets.filter(Boolean) : [];
-    const b5h = buckets.find(b => b.windowKey === '5h' || b.windowShort === '5h') || null;
-    const b7d = buckets.find(b => b.windowKey === 'weekly' || b.windowShort === '7d') || null;
-
-    let text;
-    if (b5h && b7d) text = `5h ${formatBucketPct(b5h)} · 7d ${formatBucketPct(b7d)}`;
-    else if (b5h) text = `5h ${formatBucketPct(b5h)}`;
-    else if (b7d) text = `7d ${formatBucketPct(b7d)}`;
-    else if (buckets.length === 1 && buckets[0].windowShort) text = `${buckets[0].windowShort} ${formatBucketPct(buckets[0])}`;
-    else text = pool.percentText && pool.percentText !== '未知' ? pool.percentText : '—';
-
-    const frac = pool.remainingFraction != null && Number.isFinite(Number(pool.remainingFraction))
-      ? Math.max(0, Math.min(1, Number(pool.remainingFraction)))
-      : null;
-    const level = frac === null ? 'muted' : (frac === 0 ? 'empty' : (frac <= 0.2 ? 'low' : 'ok'));
-
-    const tipParts = [CORE_POOL_LABELS[pool.poolKey] || pool.title];
-    for (const b of buckets) {
-      const label = b.windowLabel || b.windowShort || '主限额';
-      const reset = b.countdownText ? `（${b.countdownText}后重置 ${b.resetTimeText || ''}）` : '';
-      tipParts.push(`${label}: ${formatBucketPct(b)}${reset}`);
-    }
-    return { text, frac, level, tip: tipParts.join('\n') };
-  }
-
-  function getInitial(acc, fallbackEmail) {
-    const src = (acc?.name || acc?.email || fallbackEmail || 'A').trim();
-    return (src[0] || 'A').toUpperCase();
-  }
-
-  // ===== 渲染 =====
-  function renderTrigger() {
-    const ov = state.overview;
-    const accts = Array.isArray(ov?.accounts) ? ov.accounts : [];
-    const active = accts.find(a => a.isActive) || null;
-    const activeEmail = active?.email || ov?.activeAccountEmail || '';
-
-    const nameEl = $('sw-trigger-name');
-    const subEl = $('sw-trigger-sub');
-    const initEl = $('sw-trigger-initial');
-    const dotEl = $('sw-trigger-dot');
-    const trig = $('sw-trigger');
-
-    if (initEl) initEl.textContent = getInitial(active, activeEmail);
-
-    if (activeEmail) {
-      const localPart = activeEmail.split('@')[0] || activeEmail;
-      if (nameEl) nameEl.textContent = active?.name && active.name !== activeEmail ? active.name : localPart;
-      const pools = active ? getVisiblePools(active) : [];
-      const mainPool = pools.find(p => p.poolKey === 'shared_gemini_main') || pools[0] || null;
-      let dotLevel = 'normal';
-      if (active?.authInvalid) {
-        dotLevel = 'danger';
-        if (subEl) subEl.textContent = '授权已失效';
-      } else if (mainPool && mainPool.remainingFraction != null) {
-        const pct = Math.round(Number(mainPool.remainingFraction) * 100);
-        const tag = mainPool.primaryBucket?.windowShort ? `${mainPool.primaryBucket.windowShort} ` : '';
-        if (subEl) subEl.textContent = `${tag}余 ${pct}%${accts.length > 1 ? ` · ${accts.length} 账号` : ''}`;
-        if (pct === 0) dotLevel = 'danger';
-        else if (pct <= 20) dotLevel = 'warn';
-      } else if (subEl) {
-        subEl.textContent = accts.length > 1 ? `${accts.length} 个账号` : activeEmail;
+  if ((out?.pendingRestart || out?.restartPending) && !out?.officialManualSwitchRequired && !out?.nativeSignOutGuidance) {
+    const pendingMsg = translateBackendText(out.message || out.error || t('accountsPage.switchOverlayRestarting'));
+    const canRestartNow = Boolean(out?.canAutoRestart && typeof window?.contextMeterAPI?.restartHost === 'function');
+    if (canRestartNow) {
+      if (accountSwitchRestartTriggered) {
+        return { ...out, restartTriggered: false, duplicateRestartBlocked: true, overlayMode: 'restarting' };
       }
-      if (dotEl) dotEl.setAttribute('data-level', dotLevel);
-      if (trig) trig.title = `${activeEmail} — 点击切换账号与查看额度`;
-    } else {
-      if (nameEl) nameEl.textContent = '切换账号';
-      if (subEl) subEl.textContent = accts.length ? `${accts.length} 个已保存` : '';
-      if (dotEl) dotEl.setAttribute('data-level', 'normal');
-      if (trig) trig.title = '切换账号与查看额度';
-    }
-  }
-
-  function renderSettings() {
-    const drawer = $('sw-settings');
-    const btn = $('sw-btn-settings');
-    if (drawer) drawer.hidden = !state.settingsOpen;
-    if (btn) btn.setAttribute('aria-pressed', state.settingsOpen ? 'true' : 'false');
-    if (!state.settingsOpen) return;
-
-    const mod = state.modules;
-    const cfg = mod?.data?.modules || {};
-    const runtime = mod?.runtime || {};
-
-    const chkZh = $('sw-chk-chinese');
-    const chkProxy = $('sw-chk-proxy');
-    const inpProxy = $('sw-inp-proxy');
-    if (chkZh) chkZh.checked = Boolean(cfg.chinese?.enabled);
-    if (chkProxy) chkProxy.checked = Boolean(cfg.proxy?.enabled);
-    if (inpProxy && shadow.activeElement !== inpProxy && cfg.proxy?.proxyUrl) {
-      inpProxy.value = cfg.proxy.proxyUrl;
-    }
-
-    const noteEl = $('sw-settings-note');
-    if (noteEl) {
-      noteEl.hidden = !state.settingsNote;
-      noteEl.textContent = state.settingsNote;
-      noteEl.className = `settings-note${state.settingsTone === 'ok' ? ' is-ok' : (state.settingsTone === 'err' ? ' is-err' : '')}`;
-    }
-
-    const needsRestart = Boolean(runtime.chineseNeedsRestart || runtime.proxyNeedsRestart);
-    const restartRow = $('sw-restart-row');
-    const restartBtn = $('sw-btn-restart');
-    if (restartRow) restartRow.hidden = !needsRestart;
-    if (restartBtn) restartBtn.hidden = !hasIpc('restartHost');
-  }
-
-  function renderModal() {
-    const overlay = $('sw-modal');
-    const body = $('sw-modal-body');
-    const confirmBtn = $('sw-modal-confirm');
-    const cancelBtn = $('sw-modal-cancel');
-    if (!overlay) return;
-    if (!state.removeTarget) {
-      overlay.hidden = true;
-      return;
-    }
-    overlay.hidden = false;
-    const { email, isActive } = state.removeTarget;
-    if (body) {
-      body.textContent = isActive
-        ? `确定从切换器移除当前账号 ${email}？仅删除插件保存的凭据副本，不会退出客户端当前登录态。`
-        : `确定从切换器移除账号 ${email}？移除后需重新登录或导入才能切换回该账号。`;
-    }
-    if (confirmBtn) confirmBtn.disabled = state.busy;
-    if (cancelBtn) cancelBtn.disabled = state.busy;
-  }
-
-  function renderList() {
-    const ov = state.overview || { accounts: [] };
-    const accts = Array.isArray(ov.accounts) ? ov.accounts : [];
-
-    const countEl = $('sw-count');
-    if (countEl) countEl.textContent = String(accts.length);
-
-    const toolsBtn = $('sw-btn-import-tools');
-    if (toolsBtn) {
-      toolsBtn.hidden = !(state.toolsPreview?.available && (state.toolsPreview.count || 0) > 0);
-      toolsBtn.disabled = state.busy;
-    }
-    const oauthBtn = $('sw-btn-oauth');
-    const importBtn = $('sw-btn-import-cur');
-    const refreshBtn = $('sw-btn-refresh');
-    const refreshIcon = $('sw-refresh-icon');
-    if (oauthBtn) oauthBtn.disabled = state.busy;
-    if (importBtn) importBtn.disabled = state.busy;
-    if (refreshBtn) refreshBtn.disabled = state.busy || state.refreshing;
-    if (refreshIcon) refreshIcon.classList.toggle('is-spinning', state.refreshing);
-
-    // 反馈横幅（支持展示上次切号失败/回滚的持久化记录）
-    const fbEl = $('sw-feedback');
-    let fbText = state.feedback;
-    let fbTone = state.feedbackTone;
-    const lr = ov.lastSwitchResult;
-    if (!fbText && !state.busy && lr?.ok === false && lr.error) {
-      fbText = lr.error;
-      fbTone = 'error';
-    }
-    if (fbEl) {
-      fbEl.hidden = !fbText;
-      fbEl.textContent = fbText || '';
-      fbEl.className = `feedback${fbTone === 'success' ? ' is-success' : (fbTone === 'error' ? ' is-error' : '')}`;
-    }
-
-    const listEl = $('sw-list');
-    if (!listEl) return;
-    const prevScroll = listEl.scrollTop || 0;
-    listEl.replaceChildren();
-
-    if (!accts.length) {
-      const emp = document.createElement('div');
-      emp.className = 'empty-state';
-      emp.textContent = '暂无已保存账号。点击「导入当前」保存正在使用的账号，或点击「+ 添加账号」登录其他 Google 账号。';
-      listEl.appendChild(emp);
-      return;
-    }
-
-    for (const acc of accts) {
-      const card = document.createElement('div');
-      card.className = `acct-card${acc.isActive ? ' is-active' : ''}`;
-
-      const top = document.createElement('div');
-      top.className = 'acct-top';
-
-      const idWrap = document.createElement('div');
-      idWrap.className = 'acct-id';
-
-      const av = document.createElement('span');
-      av.className = 'avatar avatar-sm';
-      av.textContent = getInitial(acc, acc.email);
-      idWrap.appendChild(av);
-
-      const textWrap = document.createElement('div');
-      textWrap.className = 'acct-text';
-
-      const emailRow = document.createElement('div');
-      emailRow.className = 'acct-email-row';
-      const emailSpan = document.createElement('span');
-      emailSpan.className = 'acct-email';
-      emailSpan.textContent = acc.email;
-      emailSpan.title = acc.email;
-      emailRow.appendChild(emailSpan);
-
-      if (acc.tierName && acc.tierName !== '未知') {
-        const tier = document.createElement('span');
-        tier.className = 'tier-tag';
-        tier.textContent = acc.tierName.replace(/^Google AI\s+/i, '');
-        emailRow.appendChild(tier);
-      }
-      textWrap.appendChild(emailRow);
-      idWrap.appendChild(textWrap);
-      top.appendChild(idWrap);
-
-      const actions = document.createElement('div');
-      actions.className = 'acct-actions';
-
-      if (acc.hasRefreshToken) {
-        const oneRef = document.createElement('button');
-        oneRef.className = 'icon-btn';
-        oneRef.type = 'button';
-        oneRef.title = '刷新该账号额度';
-        oneRef.disabled = state.busy || state.refreshing;
-        oneRef.innerHTML = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67"/><path d="M13.5 2.75v2.75h-2.75"/></svg>';
-        oneRef.addEventListener('click', () => void runAction('refresh_quota', { email: acc.email }, `正在刷新 ${acc.email}…`));
-        actions.appendChild(oneRef);
-      }
-
-      if (acc.isActive) {
-        const pill = document.createElement('span');
-        pill.className = 'active-pill';
-        pill.textContent = '当前';
-        actions.appendChild(pill);
-      } else if (acc.authInvalid) {
-        const pill = document.createElement('span');
-        pill.className = 'warn-pill';
-        pill.textContent = '需重登';
-        pill.title = acc.authError || '授权已失效，请重新添加登录';
-        actions.appendChild(pill);
-      } else {
-        const swBtn = document.createElement('button');
-        swBtn.className = 'btn btn-sm';
-        swBtn.type = 'button';
-        swBtn.textContent = '切换';
-        swBtn.disabled = state.busy || !acc.hasRefreshToken;
-        if (!acc.hasRefreshToken) swBtn.title = '缺少 refresh_token，请先登录添加或导入';
-        swBtn.addEventListener('click', () => void runAction('switch', { email: acc.email }, `正在切换至 ${acc.email} 并校验…`));
-        actions.appendChild(swBtn);
-      }
-
-      const rmBtn = document.createElement('button');
-      rmBtn.className = 'icon-btn is-danger';
-      rmBtn.type = 'button';
-      rmBtn.title = '移除账号';
-      rmBtn.disabled = state.busy;
-      rmBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>';
-      rmBtn.addEventListener('click', () => {
-        state.removeTarget = { email: acc.email, isActive: Boolean(acc.isActive) };
-        renderModal();
+      accountSwitchRestartTriggered = true;
+      accountSwitchOverlayCtrl?.show?.({
+        phase: 'restarting',
+        email: cleanEmail,
+        fromEmail: activeAcc?.email || '',
+        title: t('accountsPage.switchOverlayRestarting'),
+        detail: `${fromLabel} → ${displayLabel}`
       });
-      actions.appendChild(rmBtn);
-
-      top.appendChild(actions);
-      card.appendChild(top);
-
-      // 额度进度网格
-      const pools = getVisiblePools(acc);
-      if (pools.length > 0) {
-        const grid = document.createElement('div');
-        grid.className = 'quota-grid';
-        for (const p of pools) {
-          const info = formatPoolSummary(p);
-          const item = document.createElement('div');
-          item.className = 'pool-item';
-          item.title = info.tip;
-
-          const head = document.createElement('div');
-          head.className = 'pool-head';
-          const pn = document.createElement('span');
-          pn.className = 'pool-name';
-          pn.textContent = CORE_POOL_LABELS[p.poolKey];
-          const pv = document.createElement('span');
-          pv.className = `pool-val${info.level === 'low' ? ' is-low' : (info.level === 'empty' ? ' is-empty' : '')}`;
-          pv.textContent = info.text;
-          head.appendChild(pn);
-          head.appendChild(pv);
-          item.appendChild(head);
-
-          const bar = document.createElement('div');
-          bar.className = 'pool-bar';
-          const fill = document.createElement('div');
-          fill.className = `pool-bar-fill${info.level === 'ok' ? ' is-ok' : (info.level === 'low' ? ' is-low' : (info.level === 'empty' ? ' is-empty' : ''))}`;
-          fill.style.width = info.frac === null ? '0%' : `${Math.max(info.frac > 0 ? 3 : 0, Math.round(info.frac * 100))}%`;
-          bar.appendChild(fill);
-          item.appendChild(bar);
-          grid.appendChild(item);
+      showNativeSettingsToast(pendingMsg);
+      try {
+        const restartRes = await api.restartHost();
+        if (restartRes && (restartRes.ok === false || restartRes.supported === false)) {
+          accountSwitchRestartTriggered = false;
+          const restartErr = translateBackendText(restartRes.error || t('accountsPage.switchOverlayManual'));
+          accountSwitchOverlayCtrl?.show?.({
+            phase: 'error',
+            email: cleanEmail,
+            fromEmail: activeAcc?.email || '',
+            title: t('accounts.actionFail'),
+            detail: restartErr,
+            canCancel: true,
+            onCancel: () => accountSwitchOverlayCtrl?.hide?.(),
+            autoDismissMs: 4200
+          });
+          showNativeSettingsToast(restartErr);
+          return { ...out, ok: false, restartTriggered: false, error: restartErr, overlayMode: 'restart_failed' };
         }
-        card.appendChild(grid);
+        return { ...out, restartTriggered: true, overlayMode: 'restarting' };
+      } catch (err) {
+        accountSwitchRestartTriggered = false;
+        const restartErr = translateBackendText(err?.message || t('accounts.actionFail'));
+        accountSwitchOverlayCtrl?.show?.({
+          phase: 'error',
+          email: cleanEmail,
+          fromEmail: activeAcc?.email || '',
+          title: t('accounts.actionFail'),
+          detail: restartErr,
+          canCancel: true,
+          onCancel: () => accountSwitchOverlayCtrl?.hide?.(),
+          autoDismissMs: 4200
+        });
+        showNativeSettingsToast(restartErr);
+        return { ...out, ok: false, restartTriggered: false, error: restartErr, overlayMode: 'restart_failed' };
       }
-
-      if (acc.lastQuotaError) {
-        const err = document.createElement('div');
-        err.className = 'acct-err';
-        err.textContent = `额度获取失败：${acc.lastQuotaError}`;
-        card.appendChild(err);
-      }
-
-      const foot = document.createElement('div');
-      foot.className = 'acct-foot';
-      const timeStr = acc.lastQuotaUpdatedAtMs
-        ? `更新于 ${new Date(acc.lastQuotaUpdatedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-        : (pools.length ? '' : '尚未查询额度');
-      const leftFoot = document.createElement('span');
-      leftFoot.textContent = timeStr;
-      const rightFoot = document.createElement('span');
-      if (!acc.hasRefreshToken) {
-        rightFoot.textContent = '仅已检测 · 请点导入当前';
-      } else {
-        const resetPool = pools.find(p => p.countdownText && p.remainingFraction != null && p.remainingFraction <= 0.2);
-        if (resetPool) rightFoot.textContent = `${CORE_POOL_LABELS[resetPool.poolKey]} ${resetPool.countdownText}重置`;
-      }
-      foot.appendChild(leftFoot);
-      foot.appendChild(rightFoot);
-      if (leftFoot.textContent || rightFoot.textContent) card.appendChild(foot);
-
-      listEl.appendChild(card);
     }
-
-    if (prevScroll > 0) listEl.scrollTop = prevScroll;
+    accountSwitchOverlayCtrl?.show?.({
+      phase: 'manual',
+      email: cleanEmail,
+      fromEmail: activeAcc?.email || '',
+      title: t('accountsPage.switchOverlayDone'),
+      detail: pendingMsg,
+      canCancel: true,
+      cancelLabel: currentPanelLanguage === 'en' ? 'OK' : '知道了',
+      onCancel: () => accountSwitchOverlayCtrl?.hide?.(),
+      autoDismissMs: 4200
+    });
+    showNativeSettingsToast(pendingMsg);
+    return { ...out, restartTriggered: false, overlayMode: 'pending_manual_restart' };
   }
 
-  function render() {
-    if (state.disposed) return;
-    renderTrigger();
-    if (state.open) {
-      renderSettings();
-      renderList();
-      renderModal();
-    }
-  }
-
-  // ===== 数据加载与动作 =====
-  async function loadOverview({ syncLocalQuota = false } = {}) {
-    if (state.disposed) return;
-    try {
-      const ov = await callApi('getAccountsOverview', '/accounts-overview');
-      if (ov?.ok) state.overview = ov;
-
-      if (!state.toolsPreview) {
-        const tp = await callApi('accountsAction', '/accounts-action', { action: 'preview_tools' }, [{ action: 'preview_tools' }]).catch(() => null);
-        if (tp?.ok) state.toolsPreview = tp;
-      }
-
-      render();
-
-      const now = Date.now();
-      if (syncLocalQuota && now - state.lastHostSyncAt > 15000) {
-        state.lastHostSyncAt = now;
-        const qRes = await callApi('getQuota', '/quota').catch(() => null);
-        if (qRes?.ok && qRes.overview) {
-          state.overview = qRes.overview;
-          render();
+  if (out?.officialManualSwitchRequired || out?.nativeSignOutGuidance) {
+    const guideDetail = t('accountsPage.switchOverlayNativeGuideDetail', { from: fromLabel, to: displayLabel });
+    const runVerifyActive = () => {
+      void (async () => {
+        const det = await performAccountAction('detect_active');
+        const latestActive = String(det?.overview?.activeAccountEmail || det?.active?.email || '').trim();
+        if (latestActive && latestActive.toLowerCase() === cleanEmail.toLowerCase()) {
+          const verifiedMsg = t('accountsPage.nativeLoginVerified', { account: displayLabel });
+          accountSwitchOverlayCtrl?.show?.({
+            phase: 'done',
+            email: cleanEmail,
+            fromEmail: activeAcc?.email || '',
+            title: t('accountsPage.switchOverlayDone'),
+            detail: verifiedMsg,
+            autoDismissMs: 2200
+          });
+          showNativeSettingsToast(verifiedMsg);
+          void syncQuotaFromHost(true, { manual: false });
+        } else {
+          const stillMsg = t('accountsPage.switchOverlayStillOriginal', { current: latestActive || fromLabel });
+          showNativeSettingsToast(stillMsg);
+          accountSwitchOverlayCtrl?.show?.({
+            phase: 'native_guide',
+            email: cleanEmail,
+            fromEmail: latestActive || activeAcc?.email || '',
+            title: t('accountsPage.switchOverlayNativeGuideTitle'),
+            detail: stillMsg,
+            canOpenNative: true,
+            onOpenNative: () => openNativeHostAccountSettings(),
+            canVerify: true,
+            onVerify: runVerifyActive,
+            canCancel: true,
+            onCancel: () => accountSwitchOverlayCtrl?.hide?.()
+          });
         }
-      }
-    } catch {}
+      })();
+    };
+    accountSwitchOverlayCtrl?.show?.({
+      phase: 'native_guide',
+      email: cleanEmail,
+      fromEmail: activeAcc?.email || '',
+      title: t('accountsPage.switchOverlayNativeGuideTitle'),
+      detail: guideDetail,
+      canOpenNative: true,
+      onOpenNative: () => openNativeHostAccountSettings(),
+      canVerify: true,
+      onVerify: runVerifyActive,
+      canCancel: true,
+      onCancel: () => accountSwitchOverlayCtrl?.hide?.()
+    });
+    showNativeSettingsToast(t('accountsPage.switchOverlayManual'));
+    return { ...(out || {}), ok: false, officialManualSwitchRequired: true };
   }
 
-  async function loadModules() {
-    try {
-      const res = await callApi('getModulesStatus', '/modules-status');
-      if (res?.ok) {
-        state.modules = res;
-        renderSettings();
-      }
-    } catch {}
+  const errMsg = translateBackendText(out?.error || out?.message || t('accounts.actionFail'));
+  accountsUiState.feedback = errMsg;
+  accountsUiState.feedbackTone = 'error';
+  accountSwitchOverlayCtrl?.show?.({
+    phase: 'error',
+    email: cleanEmail,
+    fromEmail: activeAcc?.email || '',
+    title: t('accounts.actionFail'),
+    detail: errMsg,
+    canCancel: true,
+    onCancel: () => accountSwitchOverlayCtrl?.hide?.(),
+    onRetry: () => { void triggerSmoothAccountSwitch(cleanEmail); },
+    autoDismissMs: 5000
+  });
+  showNativeSettingsToast(errMsg);
+  renderAllUi();
+  return out || { ok: false, error: errMsg };
+}
+
+async function refreshAccountQuotaWithMotion(emailArg, opts = {}) {
+  const ov = accountsUiState.overview || { accounts: [] };
+  const accts = Array.isArray(ov.accounts) ? ov.accounts : [];
+  const activeAcc = accts.find((a) => a && a.isActive) || null;
+  const resolvedEmail = String(emailArg || activeAcc?.email || '').trim();
+  const normEmail = resolvedEmail.toLowerCase();
+  const targetAcc = accts.find((a) => a && String(a.email || '').trim().toLowerCase() === normEmail) || activeAcc || null;
+  const isActive = Boolean(opts.isActive || targetAcc?.isActive || (activeAcc && String(activeAcc.email || '').trim().toLowerCase() === normEmail));
+  const hasRefreshToken = Boolean(opts.hasRefreshToken ?? targetAcc?.hasRefreshToken);
+
+  if (normEmail && refreshingAccountEmails.has(normEmail)) {
+    return { ok: false, busy: true };
+  }
+  if (normEmail) refreshingAccountEmails.add(normEmail);
+
+  if (resolvedEmail && hostSettingsCtrl?.beginAccountsRefreshMotion) {
+    hostSettingsCtrl.beginAccountsRefreshMotion(resolvedEmail);
   }
 
-  async function refreshAllQuotas() {
-    if (state.busy || state.refreshing) return;
-    state.refreshing = true;
-    state.feedback = '正在刷新全部账号额度…';
-    state.feedbackTone = 'info';
-    render();
-    try {
-      // 先同步当前活跃账号的本地 LS 实时额度
-      const localRes = await callApi('getQuota', '/quota').catch(() => null);
-      if (localRes?.ok && localRes.overview) state.overview = localRes.overview;
+  let ok = false;
+  let feedbackMsg = '';
+  let errorMsg = '';
 
-      const remoteRes = await callApi('accountsAction', '/accounts-action', { action: 'refresh_quota' }, [{ action: 'refresh_quota' }]);
-      if (remoteRes?.overview) state.overview = remoteRes.overview;
-      if (remoteRes?.ok) {
-        state.feedback = remoteRes.message || '额度已刷新';
-        state.feedbackTone = 'success';
-      } else {
-        state.feedback = remoteRes?.error || '部分账号额度刷新失败';
-        state.feedbackTone = 'error';
-      }
-    } catch (e) {
-      state.feedback = e.message || '刷新失败';
-      state.feedbackTone = 'error';
-    } finally {
-      state.refreshing = false;
-      render();
-    }
-  }
-
-  async function runAction(action, payload = {}, busyText = '正在处理…') {
-    if (state.busy) return null;
-    state.busy = true;
-    state.feedback = busyText;
-    state.feedbackTone = 'info';
-    render();
-    try {
-      const body = { action, ...payload };
-      const res = await callApi('accountsAction', '/accounts-action', body, [body]);
-      if (res?.overview) state.overview = res.overview;
-      if (res?.ok) {
-        state.feedback = res.message || '操作完成';
-        state.feedbackTone = res.quotaOk === false ? 'info' : 'success';
-        if (action === 'switch' || action === 'import_current') {
-          state.lastHostSyncAt = 0;
-          const q = await callApi('getQuota', '/quota').catch(() => null);
-          if (q?.ok && q.overview) state.overview = q.overview;
+  try {
+    if (resolvedEmail && (hasRefreshToken || !isActive)) {
+      const out = await performAccountAction('refresh_quota', { email: resolvedEmail, force: true, manual: true });
+      if (out && out.ok === true) {
+        ok = true;
+        feedbackMsg = t('accountsPage.refreshDone');
+        if (isActive) {
+          syncActiveQuotaSnapshotFromOverview(out.overview || accountsUiState.overview, resolvedEmail);
         }
       } else {
-        state.feedback = res?.error || '操作失败';
-        state.feedbackTone = 'error';
+        const errStr = String(out?.error || out?.message || '');
+        if (isActive && /缺少可刷新凭据|missing.*refresh|refresh_token|未登录/i.test(errStr)) {
+          await syncQuotaFromHost(true, { manual: true });
+          ok = !quotaState.error;
+          feedbackMsg = ok ? t('accountsPage.refreshDone') : '';
+          errorMsg = ok ? '' : String(quotaState.error || t('accounts.actionFail'));
+        } else {
+          ok = false;
+          errorMsg = translateBackendText(errStr || t('accounts.actionFail'));
+        }
       }
-      return res;
-    } catch (e) {
-      state.feedback = e.message || '操作失败';
-      state.feedbackTone = 'error';
-      return { ok: false, error: e.message };
-    } finally {
-      state.busy = false;
-      render();
+    } else {
+      await syncQuotaFromHost(true, { manual: true });
+      ok = !quotaState.error;
+      feedbackMsg = ok ? t('accountsPage.refreshDone') : '';
+      errorMsg = ok ? '' : String(quotaState.error || t('accounts.actionFail'));
+    }
+  } catch (err) {
+    ok = false;
+    errorMsg = translateBackendText(err?.message || t('accounts.actionFail'));
+  } finally {
+    if (normEmail) refreshingAccountEmails.delete(normEmail);
+    if (ok) {
+      accountsUiState.feedback = feedbackMsg || t('accountsPage.refreshDone');
+      accountsUiState.feedbackTone = 'success';
+    } else if (errorMsg) {
+      accountsUiState.feedback = errorMsg;
+      accountsUiState.feedbackTone = 'error';
+    }
+    if (resolvedEmail && hostSettingsCtrl?.completeAccountsRefreshMotion) {
+      hostSettingsCtrl.completeAccountsRefreshMotion(resolvedEmail, {
+        ok,
+        data: buildHostAccountsPageSnapshot()
+      });
+    }
+    sidebarAccountCtrl?.render?.();
+    if (!opts.suppressToast) {
+      if (ok) showNativeSettingsToast(feedbackMsg || t('accountsPage.refreshDone'));
+      else if (errorMsg) showNativeSettingsToast(errorMsg);
     }
   }
+  return { ok, message: feedbackMsg, error: errorMsg };
+}
 
-  function setOpen(next) {
-    state.open = Boolean(next);
-    const pop = $('sw-popover');
-    const trig = $('sw-trigger');
-    if (pop) pop.hidden = !state.open;
-    if (trig) trig.setAttribute('aria-expanded', state.open ? 'true' : 'false');
-    if (state.open) {
-      syncTheme();
-      render();
-      positionPopover();
-      void loadOverview({ syncLocalQuota: true });
-      if (state.settingsOpen) void loadModules();
-    } else {
-      state.removeTarget = null;
-      renderModal();
-    }
+async function removeAccountDirect(targetEmail) {
+  if (!targetEmail || accountsUiState.busy) return { ok: false, busy: Boolean(accountsUiState.busy) };
+  const out = await performAccountAction('remove', { email: targetEmail });
+  if (out && out.ok) {
+    accountsUiState.feedback = t('accounts.removeSuccess', { email: targetEmail });
+    accountsUiState.feedbackTone = 'success';
+    renderAllUi(true);
+    showNativeSettingsToast(accountsUiState.feedback);
+    return out;
   }
+  const errDetail = translateBackendText(out?.error || t('accounts.actionFail'));
+  accountsUiState.feedback = errDetail;
+  accountsUiState.feedbackTone = 'error';
+  renderAllUi();
+  showNativeSettingsToast(errDetail);
+  return out || { ok: false, error: errDetail };
+}
 
-  // ===== 事件绑定 =====
-  $('sw-trigger')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setOpen(!state.open);
-  });
-  $('sw-btn-close')?.addEventListener('click', () => setOpen(false));
-  $('sw-btn-refresh')?.addEventListener('click', () => void refreshAllQuotas());
-  $('sw-btn-settings')?.addEventListener('click', () => {
-    state.settingsOpen = !state.settingsOpen;
-    state.settingsNote = '';
-    renderSettings();
-    positionPopover();
-    if (state.settingsOpen) void loadModules();
-  });
-  $('sw-btn-oauth')?.addEventListener('click', () => void runAction('oauth_login', {}, '请在浏览器中完成 Google 登录授权…'));
-  $('sw-btn-import-cur')?.addEventListener('click', () => void runAction('import_current', {}, '正在导入当前登录账号…'));
-  $('sw-btn-import-tools')?.addEventListener('click', () => void runAction('import_tools', {}, '正在从 Antigravity Tools 导入…'));
-
-  $('sw-chk-chinese')?.addEventListener('change', async (e) => {
-    const enabled = Boolean(e.target.checked);
-    const res = await callApi('toggleModule', '/toggle-module', { name: 'chinese', enable: enabled, opts: { language: enabled ? 'zh-CN' : 'en' } }, ['chinese', enabled, { language: enabled ? 'zh-CN' : 'en' }]);
-    if (res?.data) state.modules = res;
-    state.settingsNote = res?.ok ? (res.message || '已保存') : (res?.error || '保存失败');
-    state.settingsTone = res?.ok ? 'ok' : 'err';
-    renderSettings();
-    positionPopover();
-  });
-
-  async function saveProxySetting(enableOverride = null) {
-    const chk = $('sw-chk-proxy');
-    const inp = $('sw-inp-proxy');
-    const enabled = enableOverride !== null ? enableOverride : Boolean(chk?.checked);
-    const proxyUrl = String(inp?.value || '').trim();
-    const res = await callApi('toggleModule', '/toggle-module', { name: 'proxy', enable: enabled, opts: { proxyUrl } }, ['proxy', enabled, { proxyUrl }]);
-    if (res?.data) state.modules = res;
-    state.settingsNote = res?.ok ? (res.message || '已保存') : (res?.error || '保存失败');
-    state.settingsTone = res?.ok ? 'ok' : 'err';
-    renderSettings();
-    positionPopover();
-  }
-
-  $('sw-chk-proxy')?.addEventListener('change', (e) => void saveProxySetting(Boolean(e.target.checked)));
-  $('sw-btn-proxy-save')?.addEventListener('click', () => void saveProxySetting());
-  $('sw-btn-proxy-test')?.addEventListener('click', async () => {
-    const url = String($('sw-inp-proxy')?.value || '').trim();
-    state.settingsNote = '正在检测代理连通性…';
-    state.settingsTone = '';
-    renderSettings();
-    const res = await callApi('testProxy', '/test-proxy', { proxyUrl: url }, [url]);
-    const r = res?.data;
-    if (res?.ok && r?.internetReachable) {
-      state.settingsNote = '代理可达，外网连通正常';
-      state.settingsTone = 'ok';
-    } else {
-      state.settingsNote = r?.error || res?.error || '代理连通测试失败';
-      state.settingsTone = 'err';
-    }
-    renderSettings();
-  });
-
-  $('sw-btn-restart')?.addEventListener('click', () => {
-    void callApi('restartHost', '/restart-host');
-  });
-
-  $('sw-modal-cancel')?.addEventListener('click', () => {
-    state.removeTarget = null;
-    renderModal();
-  });
-  $('sw-modal-confirm')?.addEventListener('click', async () => {
-    if (!state.removeTarget || state.busy) return;
-    const email = state.removeTarget.email;
-    const res = await runAction('remove', { email }, `正在移除 ${email}…`);
-    if (res?.ok) state.removeTarget = null;
-    renderModal();
-  });
-  $('sw-modal')?.addEventListener('click', (e) => {
-    if (e.target === $('sw-modal') && !state.busy) {
-      state.removeTarget = null;
-      renderModal();
-    }
-  });
-
-  const onOutsideClick = (e) => {
-    if (!state.open) return;
-    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-    if (path.includes(host) || host.contains(e.target)) return;
-    setOpen(false);
-  };
-  const onKeyDown = (e) => {
-    if (e.key !== 'Escape' || !state.open) return;
-    if (state.removeTarget) {
-      if (!state.busy) { state.removeTarget = null; renderModal(); }
-      return;
-    }
-    setOpen(false);
-  };
-
-  let dockRaf = 0;
-  let dockUsedRaf = false;
-  const scheduleDock = () => {
-    if (state.disposed || dockRaf) return;
-    const run = () => { dockRaf = 0; ensureDocked(); };
-    if (typeof requestAnimationFrame === 'function') {
-      dockUsedRaf = true;
-      dockRaf = requestAnimationFrame(run);
-    } else {
-      dockUsedRaf = false;
-      dockRaf = setTimeout(run, 16);
-    }
-  };
-  const onResize = () => scheduleDock();
-
-  document.addEventListener('click', onOutsideClick);
-  document.addEventListener('keydown', onKeyDown);
-  window.addEventListener('resize', onResize);
-
-  let domObserver = null;
-  let themeObserver = null;
-  if (typeof MutationObserver === 'function') {
-    domObserver = new MutationObserver(() => {
-      if (!host.isConnected || host.getAttribute('data-dock') === 'floating') {
-        scheduleDock();
+function openTopLayerDirectApiModal({ mode = 'direct_confirm', onConfirm = null, onImportCurrent = null, onCancel = null } = {}) {
+  try {
+    const existing = document.getElementById('ag-direct-api-guard-modal');
+    if (existing) existing.remove();
+    const isLight = cachedThemeVars.theme === 'light';
+    const backdrop = document.createElement('div');
+    backdrop.id = 'ag-direct-api-guard-modal';
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    backdrop.setAttribute('data-ag-no-drag-surface', 'true');
+    backdrop.style.cssText = 'position:fixed;inset:0;z-index:2147483640;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,0.52);-webkit-app-region:no-drag;app-region:no-drag;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;';
+    const card = document.createElement('div');
+    const cardBg = isLight ? 'var(--background,#ffffff)' : 'var(--background,#18181b)';
+    const cardFg = isLight ? 'var(--foreground,#18181b)' : 'var(--foreground,#f4f4f6)';
+    const cardBd = isLight ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.14)';
+    card.style.cssText = `width:min(460px,100%);border-radius:12px;border:1px solid ${cardBd};background:${cardBg};color:${cardFg};padding:18px 20px;box-shadow:0 18px 48px rgba(0,0,0,0.42);display:flex;flex-direction:column;gap:12px;-webkit-app-region:no-drag;`;
+    const titleEl = document.createElement('h3');
+    titleEl.style.cssText = 'margin:0;font-size:14px;font-weight:600;line-height:1.45;';
+    const bodyEl = document.createElement('p');
+    bodyEl.style.cssText = `margin:0;font-size:12.5px;line-height:1.6;color:${isLight ? '#52525b' : '#a1a1aa'};`;
+    const actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:4px;';
+    const cleanup = () => {
+      try { document.removeEventListener('keydown', onKey, true); } catch { }
+      try { backdrop.remove(); } catch { }
+    };
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        cleanup();
+        try { onCancel?.(); } catch { }
+      }
+    };
+    const mkBtn = (label, variant, handler) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      const accent = cachedThemeVars.tokens?.accent || '#3274f6';
+      const accentFg = cachedThemeVars.tokens?.fg || '#ffffff';
+      const bg = variant === 'primary'
+        ? accent
+        : (variant === 'danger'
+          ? (isLight ? 'rgba(220,38,38,0.10)' : 'rgba(239,68,68,0.18)')
+          : (isLight ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.08)'));
+      const fg = variant === 'primary'
+        ? accentFg
+        : (variant === 'danger' ? (isLight ? '#b91c1c' : '#fca5a5') : cardFg);
+      const bd = variant === 'danger' ? '1px solid rgba(239,68,68,0.42)' : `1px solid ${cardBd}`;
+      b.style.cssText = `height:32px;padding:0 13px;border-radius:8px;border:${bd};background:${bg};color:${fg};font-size:12px;font-weight:500;cursor:pointer;-webkit-app-region:no-drag;transition:transform 90ms ease,filter 120ms ease;`;
+      b.addEventListener('click', () => {
+        cleanup();
+        try { handler?.(); } catch { }
+      });
+      return b;
+    };
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) {
+        cleanup();
+        try { onCancel?.(); } catch { }
       }
     });
-    if (document.body) {
-      domObserver.observe(document.body, { childList: true, subtree: true });
-    }
-    themeObserver = new MutationObserver(() => syncTheme());
-    if (document.documentElement) {
-      themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
-    }
-    if (document.body) {
-      themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
-    }
-  }
+    document.addEventListener('keydown', onKey, true);
 
-  function dispose() {
-    if (state.disposed) return;
-    state.disposed = true;
-    try {
-      if (dockRaf) {
-        if (dockUsedRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(dockRaf);
-        else clearTimeout(dockRaf);
-        dockRaf = 0;
-      }
-    } catch {}
-    try { navResizeObserver?.disconnect(); } catch {}
-    observedNav = null;
-    try { domObserver?.disconnect(); } catch {}
-    try { themeObserver?.disconnect(); } catch {}
-    document.removeEventListener('click', onOutsideClick);
-    document.removeEventListener('keydown', onKeyDown);
-    window.removeEventListener('resize', onResize);
-    try { host.remove(); } catch {}
-    if (globalThis.__AGAccountSwitcher?.host === host) delete globalThis.__AGAccountSwitcher;
-    if (globalThis.__AGContextMeter?.host === host) delete globalThis.__AGContextMeter;
+    if (mode === 'add_account_blocked') {
+      titleEl.textContent = t('accounts.addBlockedTitle');
+      bodyEl.textContent = t('accounts.addBlockedBody');
+      actions.appendChild(mkBtn(t('accounts.addBlockedCancelBtn'), 'neutral', onCancel));
+      actions.appendChild(mkBtn(t('accounts.addBlockedEnableBtn'), 'neutral', () => {
+        openTopLayerDirectApiModal({ mode: 'direct_confirm', onConfirm, onCancel });
+      }));
+      actions.appendChild(mkBtn(t('accounts.addBlockedImportBtn'), 'primary', onImportCurrent));
+    } else {
+      titleEl.textContent = t('ns.directBackupQuota.confirmTitle');
+      bodyEl.textContent = t('ns.directBackupQuota.confirmBody');
+      actions.appendChild(mkBtn(t('ns.directBackupQuota.confirmCancel'), 'neutral', onCancel));
+      actions.appendChild(mkBtn(t('ns.directBackupQuota.confirmOk'), 'danger', onConfirm));
+    }
+    card.appendChild(titleEl);
+    card.appendChild(bodyEl);
+    card.appendChild(actions);
+    backdrop.appendChild(card);
+    (document.body || document.documentElement).appendChild(backdrop);
+    return backdrop;
+  } catch {
+    return null;
   }
+}
 
-  const publicApi = {
-    version: SWITCHER_VERSION,
-    host,
-    shadow,
-    ensureDocked,
-    setOpen,
-    render,
-    refreshOverview: (opts) => loadOverview(opts),
-    setOverviewForTest: (ov) => { state.overview = ov; render(); },
-    getStateForTest: () => ({
-      open: state.open,
-      settingsOpen: state.settingsOpen,
-      dock: host.getAttribute('data-dock'),
-      compact: host.getAttribute('data-compact'),
-      theme: host.getAttribute('data-theme'),
-      accountCount: state.overview?.accounts?.length || 0,
-      triggerName: $('sw-trigger-name')?.textContent || '',
-      triggerSub: $('sw-trigger-sub')?.textContent || ''
-    }),
-    getBackendInfo: () => {
-      const live = getLiveBridge();
-      const boot = globalThis.__AGContextMeterBootBackend;
-      if (live && live.version === SWITCHER_VERSION && boot?.backendVersion !== SWITCHER_VERSION) {
-        return { source: 'live-host', version: live.version };
-      }
-      if (boot) return { source: boot.backendSource || 'electron-ipc', version: boot.backendVersion || null };
-      if (live) return { source: 'live-host', version: live.version || null };
-      return null;
-    },
-    dispose
+async function triggerOAuthAddAccount(opts = {}) {
+  const showSaveErr = (persistRes, retryFn) => {
+    const reason = translateBackendText(persistRes?.error || t('msg.unknownErr'));
+    const errMsg = t('prefs.saveError', { reason });
+    accountSwitchOverlayCtrl?.show?.({
+      phase: 'error',
+      title: t('accountsPage.btnAddAccount'),
+      detail: errMsg,
+      canCancel: true,
+      onCancel: () => accountSwitchOverlayCtrl?.hide?.(),
+      onRetry: retryFn,
+      autoDismissMs: 0
+    });
+    showNativeSettingsToast(errMsg);
+    return { ok: false, saveFailed: true, error: errMsg };
   };
+  const enableDirectAndStart = async () => {
+    const persistRes = await setDirectGoogleApiEnabled(true, { persist: true });
+    if (!persistRes || persistRes.ok !== true) {
+      return showSaveErr(persistRes, () => { void enableDirectAndStart(); });
+    }
+    return triggerOAuthAddAccount({ ...opts, afterDirectConfirm: true });
+  };
+  if (!modulesState.directBackupAccountQuotaQueryEnabled && !opts.afterDirectConfirm) {
+    openTopLayerDirectApiModal({
+      mode: 'add_account_blocked',
+      onImportCurrent: () => {
+        void (async () => {
+          const out = await performAccountAction('import_current');
+          showNativeSettingsToast(out?.ok
+            ? translateBackendText(out.message || t('accounts.actionDone'))
+            : translateBackendText(out?.error || t('accounts.actionFail')));
+        })();
+      },
+      onConfirm: () => { void enableDirectAndStart(); }
+    });
+    return { ok: false, blockedByPolicy: true, reason: 'direct_query_disabled' };
+  }
+  if (accountsUiState.busy) {
+    const busyMsg = t('sidebarAccount.busyBlocked');
+    showNativeSettingsToast(busyMsg);
+    return { ok: false, busy: true, error: busyMsg };
+  }
+  if (pendingDirectPersistPromise) {
+    const pendingRes = await pendingDirectPersistPromise;
+    if (!pendingRes || pendingRes.ok !== true) {
+      return showSaveErr(pendingRes, () => { void enableDirectAndStart(); });
+    }
+  }
+  accountSwitchOverlayCtrl?.show?.({
+    phase: 'switching',
+    title: t('accountsPage.btnAddAccount'),
+    detail: t('sidebarAccount.loginWaiting'),
+    canCancel: true,
+    onCancel: () => {
+      void performAccountAction('oauth_cancel');
+      accountSwitchOverlayCtrl?.hide?.();
+    }
+  });
+  const out = await performAccountAction('oauth_login');
+  if (out?.cancelled) {
+    accountSwitchOverlayCtrl?.hide?.();
+    showNativeSettingsToast(t('sidebarAccount.loginCancelled'));
+    return out;
+  }
+  if (out?.ok) {
+    const doneMsg = translateBackendText(out.message || t('accounts.actionDone'));
+    accountSwitchOverlayCtrl?.show?.({
+      phase: 'done',
+      email: out.account?.email || '',
+      title: t('accountsPage.btnAddAccount'),
+      detail: doneMsg,
+      autoDismissMs: 2000
+    });
+    showNativeSettingsToast(doneMsg);
+    void refreshAccountsOverview({ silent: true });
+    return out;
+  }
+  const errMsg = translateBackendText(out?.error || t('accounts.actionFail'));
+  accountSwitchOverlayCtrl?.show?.({
+    phase: 'error',
+    title: t('accountsPage.btnAddAccount'),
+    detail: errMsg,
+    canCancel: true,
+    onCancel: () => accountSwitchOverlayCtrl?.hide?.(),
+    onRetry: () => { void triggerOAuthAddAccount(opts); },
+    autoDismissMs: 6000
+  });
+  showNativeSettingsToast(errMsg);
+  return out;
+}
 
-  globalThis.__AGAccountSwitcher = publicApi;
-  globalThis.__AGContextMeter = { version: SWITCHER_VERSION, host, dispose };
+// =========================================================================
+// 客户端汉化 & 免 TUN 代理操作
+// =========================================================================
+async function handleToggleChinese(nextEnable) {
+  modulesState.saving = true;
+  renderAllUi();
+  try {
+    const res = await api.toggleModule('chinese', Boolean(nextEnable), {
+      language: nextEnable ? 'zh-CN' : 'en'
+    });
+    if (res?.ok) {
+      applyModulesResponse(res);
+      showNativeSettingsToast(translateBackendText(res.message || t('prefs.saved')));
+    } else {
+      showNativeSettingsToast(translateBackendText(res?.error || t('msg.saveFail')));
+    }
+  } catch (e) {
+    showNativeSettingsToast(translateBackendText(e?.message || t('msg.saveFail')));
+  } finally {
+    modulesState.saving = false;
+    renderAllUi();
+  }
+}
 
-  syncTheme();
-  ensureDocked();
-  render();
-  void loadOverview({ syncLocalQuota: true });
-})();
+async function handleToggleOrSaveProxy(nextEnable, proxyUrlArg) {
+  const cleanUrl = String(proxyUrlArg ?? modulesState.proxyUrl ?? '').trim();
+  modulesState.saving = true;
+  renderAllUi();
+  try {
+    const res = await api.toggleModule('proxy', Boolean(nextEnable), {
+      ...(cleanUrl ? { proxyUrl: cleanUrl } : {})
+    });
+    if (res?.ok) {
+      modulesState.proxyInputDirty = false;
+      applyModulesResponse(res);
+      modulesState.proxyStatusText = res.restartRequired
+        ? translateBackendText(res.message || '已保存代理设置，重启客户端后生效')
+        : t('prefs.saved');
+      showNativeSettingsToast(modulesState.proxyStatusText);
+    } else {
+      const errText = translateBackendText(res?.error || t('msg.saveFail'));
+      modulesState.proxyStatusText = errText;
+      showNativeSettingsToast(errText);
+    }
+  } catch (e) {
+    const errText = translateBackendText(e?.message || t('msg.saveFail'));
+    modulesState.proxyStatusText = errText;
+    showNativeSettingsToast(errText);
+  } finally {
+    modulesState.saving = false;
+    renderAllUi();
+  }
+}
+
+async function handleTestProxy(proxyUrlArg) {
+  const cleanUrl = String(proxyUrlArg ?? modulesState.proxyUrl ?? '').trim();
+  if (!cleanUrl) {
+    showNativeSettingsToast(t('accountsPage.proxyUrlDesc'));
+    return;
+  }
+  modulesState.proxyTesting = true;
+  modulesState.proxyStatusText = currentPanelLanguage === 'en' ? 'Testing proxy...' : '正在测试代理连通性…';
+  renderAllUi();
+  try {
+    const resp = await api.testProxy(cleanUrl);
+    const data = resp?.data || resp || {};
+    if (resp?.ok && data.ok !== false && data.reachable !== false) {
+      const lat = Number.isFinite(Number(data.latencyMs)) ? ` (${Math.round(Number(data.latencyMs))} ms)` : '';
+      modulesState.proxyStatusText = `${t('settings.proxy.resReachable') || '代理可达'}${lat}`;
+    } else {
+      modulesState.proxyStatusText = translateBackendText(data.error || resp?.error || '代理测试失败');
+    }
+    showNativeSettingsToast(modulesState.proxyStatusText);
+  } catch (e) {
+    modulesState.proxyStatusText = translateBackendText(e?.message || '代理测试失败');
+    showNativeSettingsToast(modulesState.proxyStatusText);
+  } finally {
+    modulesState.proxyTesting = false;
+    renderAllUi();
+  }
+}
+
+// =========================================================================
+// 「账号与额度」设置页快照构建
+// =========================================================================
+function buildHostAccountsPageSnapshot() {
+  const ov = accountsUiState.overview || { accounts: [] };
+  const accts = Array.isArray(ov.accounts) ? ov.accounts : [];
+  const activeAcc = accts.find((a) => a && a.isActive) || null;
+  const toolsAvail = Boolean(accountsUiState.toolsPreview?.available && Number(accountsUiState.toolsPreview?.count || 0) > 0);
+  const toolsCount = toolsAvail ? Number(accountsUiState.toolsPreview.count || 0) : 0;
+
+  const prefParts = [];
+  if (modulesState.chineseEnabled) prefParts.push(currentPanelLanguage === 'en' ? 'ZH' : '中文');
+  if (modulesState.proxyEnabled) prefParts.push(currentPanelLanguage === 'en' ? 'Proxy' : '代理已开');
+
+  return {
+    lang: currentPanelLanguage || 'zh-CN',
+    nowMs: Date.now(),
+    autoQuotaRefreshEnabled: true,
+    directBackupAccountQuotaQueryEnabled: Boolean(modulesState.directBackupAccountQuotaQueryEnabled),
+    accounts: accts,
+    activeAccount: activeAcc,
+    busy: Boolean(accountsUiState.busy),
+    hideEmail: Boolean(hideAccountEmail),
+    toolsAvailable: toolsAvail,
+    toolsCount,
+    feedbackText: accountsUiState.feedback || '',
+    feedbackTone: accountsUiState.feedbackTone || 'idle',
+    clientPrefs: {
+      chineseEnabled: modulesState.chineseEnabled,
+      chineseNeedsRestart: modulesState.chineseNeedsRestart,
+      proxyEnabled: modulesState.proxyEnabled,
+      proxyUrl: modulesState.proxyUrl,
+      proxyNeedsRestart: modulesState.proxyNeedsRestart,
+      proxyInputDirty: modulesState.proxyInputDirty,
+      proxyTesting: modulesState.proxyTesting,
+      proxyStatusText: modulesState.proxyStatusText,
+      saving: modulesState.saving,
+      summaryBadge: prefParts.join(' · '),
+      pendingRestartLabel: t('accountsPage.pendingRestartBadge')
+    },
+    labels: {
+      activeUse: t('accountsPage.activeUse'),
+      autoOffClickRefresh: t('quota.autoOffClickRefresh'),
+      backupLastRecordTag: t('accounts.backupLastRecordTag'),
+      backupAssumedReset: t('accounts.backupAssumedReset'),
+      backupRefreshNeedDirect: t('accounts.backupRefreshNeedDirect'),
+      planUnknown: t('accountsPage.planUnknown'),
+      unknown: t('accountsPage.quotaUnknown'),
+      filterAll: t('accountsPage.filterAll'),
+      sortHighQuota: t('accountsPage.sortHighQuota'),
+      sortHighQuotaOn: t('accountsPage.sortHighQuotaOn'),
+      sortHighQuotaOff: t('accountsPage.sortHighQuotaOff'),
+      hideEmail: t('accountsPage.hideEmail'),
+      showEmail: t('accountsPage.showEmail'),
+      emptyAccounts: t('accounts.empty'),
+      noMatches: t('accountsPage.noMatches'),
+      expand: t('accountsPage.expand'),
+      collapse: t('accountsPage.collapse'),
+      switchBtn: t('accounts.switchBtn'),
+      refreshBtn: t('session.ov.refresh'),
+      removeBtn: t('accounts.removeBtn'),
+      verifyBtn: t('accountsPage.verifyBtn'),
+      supportBtn: t('accountsPage.supportBtn'),
+      statusSuspended: t('accountsPage.statusSuspended'),
+      statusReauth: t('accounts.reauthRequired'),
+      quotaUnsynced: t('accountsPage.quotaUnsynced'),
+      quotaUnknown: t('accountsPage.quotaUnknown'),
+      quotaFailed: t('accountsPage.quotaFailed'),
+      updatedAt: t('accountsPage.updatedAt'),
+      pageSummary: t('accountsPage.pageSummary'),
+      currentTag: t('models.list.currentTag'),
+      importToolsBtn: t('accountsPage.btnImportTools'),
+      poolGemini5h: t('accountsPage.poolGemini5h'),
+      poolGeminiWeekly: t('accountsPage.poolGeminiWeekly'),
+      poolClaude5h: t('accountsPage.poolClaude5h'),
+      poolClaudeWeekly: t('accountsPage.poolClaudeWeekly'),
+      poolArgonWeekly: t('accountsPage.poolArgonWeekly'),
+      poolCarbonWeekly: t('accountsPage.poolCarbonWeekly'),
+      quotaIncompleteLabel: t('accountsPage.quotaIncompleteLabel'),
+      weeklyShort: t('accountsPage.weeklyShort'),
+      confirmSwitchBody: t('accountsPage.confirmSwitchBody'),
+      confirmRemoveBody: t('accountsPage.confirmRemoveBody'),
+      confirmRemoveActiveBody: t('accountsPage.confirmRemoveActiveBody'),
+      confirmRemoveBtn: t('accountsPage.confirmRemoveBtn'),
+      confirmSwitchBtn: t('accountsPage.confirmSwitchBtn'),
+      cancelBtn: t('accountsPage.cancelBtn'),
+      revealEmailHint: t('accountsPage.revealEmailHint'),
+      emailCopied: t('accountsPage.emailCopied'),
+      noRefreshCredHint: t('accountsPage.noRefreshCredHint'),
+      alreadyActive: t('sidebarAccount.alreadyActive'),
+      busyBlocked: t('sidebarAccount.busyBlocked'),
+      suspendedSwitchBlocked: t('sidebarAccount.suspendedSwitchBlocked')
+    },
+    toastMessage: nsHostToastText || ''
+  };
+}
+
+// =========================================================================
+// 初始化控制器与主题监听
+// =========================================================================
+accountSwitchOverlayCtrl = createAccountSwitchOverlayController();
+
+hostSettingsCtrl = createHostSettingsController({
+  t,
+  getSnapshot: () => ({
+    lang: currentPanelLanguage || 'zh-CN',
+    rendererVersion: METER_RENDERER_VERSION
+  }),
+  getAccountsPageSnapshot: () => buildHostAccountsPageSnapshot(),
+  refreshSingleAccountForAll: (email, opts) => refreshAccountQuotaWithMotion(email, { ...(opts || {}), suppressToast: true }),
+  refreshAllThrottleMs: 260,
+  onHostModalVisibilityChange: (isOpen) => {
+    if (isOpen) {
+      syncHostSettingsThemeAttrs();
+      void refreshAccountsOverview({ silent: true });
+      void refreshModulesStatus();
+      void previewAntigravityTools();
+    }
+  },
+  onNativeSettingChange: (key, value, meta) => {
+    if (key === 'directBackupAccountQuotaQueryEnabled') {
+      void setDirectGoogleApiEnabled(Boolean(value), { persist: true }).then((res) => {
+        showNativeSettingsToast(res?.ok
+          ? t('prefs.saved')
+          : translateBackendText(res?.error || t('msg.saveFail')));
+      });
+    } else if (key === 'chineseEnabled') {
+      void handleToggleChinese(Boolean(value));
+    } else if (key === 'proxyEnabled') {
+      void handleToggleOrSaveProxy(Boolean(value), meta?.proxyUrl);
+    } else if (key === 'proxyUrl') {
+      modulesState.proxyInputDirty = true;
+      modulesState.proxyUrl = String(value || '');
+    }
+  },
+  onAccountsPageAction: (actionName, payload) => {
+    if (actionName === 'toggleHideEmail') {
+      toggleHideAccountEmail();
+    } else if (actionName === 'refreshCurrent') {
+      void refreshAccountQuotaWithMotion(null, { isActive: true });
+    } else if (actionName === 'importCurrent') {
+      const acRoot = hostSettingsCtrl?.getAccountsPageRoot?.();
+      const impBtn = acRoot?.getElementById?.('ag-ac-btn-import-current') || acRoot?.querySelector?.('#ag-ac-btn-import-current') || null;
+      void runWithFeedback(impBtn, () => performAccountAction('import_current'), {
+        loadingText: currentPanelLanguage === 'en' ? 'Importing...' : '导入中…',
+        successText: (out) => translateBackendText(out?.message || t('accounts.actionDone')),
+        errorPrefix: currentPanelLanguage === 'en' ? 'Import failed' : '导入失败',
+        showToast: (msg) => showNativeSettingsToast(msg)
+      });
+    } else if (actionName === 'importTools') {
+      const acRoot = hostSettingsCtrl?.getAccountsPageRoot?.();
+      const btn = acRoot?.getElementById?.('ag-ac-btn-import-tools') || acRoot?.querySelector?.('[data-ag-ac-action="importTools"]') || null;
+      void runWithFeedback(btn, () => performAccountAction('import_tools'), {
+        loadingText: currentPanelLanguage === 'en' ? 'Importing...' : '导入中…',
+        successText: (out) => translateBackendText(out?.message || t('accounts.actionDone')),
+        errorPrefix: currentPanelLanguage === 'en' ? 'Import failed' : '导入失败',
+        showToast: (msg) => showNativeSettingsToast(msg)
+      });
+    } else if (actionName === 'addAccount') {
+      void triggerOAuthAddAccount({ source: 'accountsPage' });
+    } else if (actionName === 'refreshAccount' && payload?.email) {
+      void refreshAccountQuotaWithMotion(payload.email, {
+        isActive: Boolean(payload.isActive),
+        hasRefreshToken: payload.hasRefreshToken
+      });
+    } else if (actionName === 'verifyAccount' && payload?.email) {
+      void (async () => {
+        hostSettingsCtrl?.beginAccountsRefreshMotion?.(payload.email);
+        const out = await performAccountAction('verify_account', { email: payload.email });
+        hostSettingsCtrl?.completeAccountsRefreshMotion?.(payload.email, {
+          ok: Boolean(out?.ok),
+          data: buildHostAccountsPageSnapshot()
+        });
+        showNativeSettingsToast(out?.ok
+          ? translateBackendText(out.message || t('accounts.actionDone'))
+          : translateBackendText(out?.error || t('accounts.actionFail')));
+      })();
+    } else if (actionName === 'switchAccount' && payload?.email) {
+      void triggerSmoothAccountSwitch(payload.email);
+    } else if ((actionName === 'removeAccountConfirm' || actionName === 'removeAccount') && (payload?.email || payload?.account?.email)) {
+      void removeAccountDirect(payload.email || payload.account?.email);
+    } else if (actionName === 'openSupport') {
+      api.openExternal(payload?.url || SUPPORT_URL_DEFAULT);
+    } else if (actionName === 'testProxy') {
+      void handleTestProxy(payload?.proxyUrl);
+    } else if (actionName === 'applyProxy') {
+      void handleToggleOrSaveProxy(modulesState.proxyEnabled || true, payload?.proxyUrl);
+    } else if (actionName === 'restartHost') {
+      void api.restartHost().then((res) => {
+        if (res && res.supported === false) {
+          showNativeSettingsToast(t('client.restart.hostNotSupported'));
+        }
+      });
+    }
+  },
+  applyStaticTranslations: (root) => applyStaticPanelTranslations(root),
+  syncThemeTarget: (targetNode) => syncHostSettingsThemeAttrs(targetNode),
+  onHostPageActivated: ({ section } = {}) => {
+    syncHostSettingsThemeAttrs();
+    void refreshAccountsOverview({ silent: true });
+    void refreshModulesStatus();
+    void previewAntigravityTools();
+    if (section) hostSettingsCtrl?.scrollToSection?.(section);
+  }
+});
+
+sidebarAccountCtrl = createSidebarAccountController({
+  t,
+  getState: () => {
+    const ov = accountsUiState.overview || { accounts: [] };
+    const accts = Array.isArray(ov.accounts) ? ov.accounts : [];
+    const activeAcc = accts.find((a) => a && a.isActive) || null;
+    return {
+      accounts: accts,
+      activeAccount: activeAcc,
+      quotaView: quotaState.snapshot || activeAcc?.quotaSnapshot || null,
+      lang: currentPanelLanguage || 'zh-CN',
+      busy: Boolean(accountsUiState.busy),
+      hideEmail: Boolean(hideAccountEmail),
+      feedback: accountsUiState.feedback || '',
+      feedbackTone: accountsUiState.feedbackTone || 'idle'
+    };
+  },
+  syncThemeTarget: (targetNode) => syncHostSettingsThemeAttrs(targetNode),
+  onSwitchAccount: (email) => triggerSmoothAccountSwitch(email),
+  onRefreshActive: () => refreshAccountQuotaWithMotion(null, { isActive: true, fromSidebar: true }),
+  onAddAccount: () => triggerOAuthAddAccount({ source: 'sidebar' }),
+  onOpenAccountsPage: () => openPluginAccountsTab(),
+  onOpenQuotaBoard: () => openPluginAccountsTab(),
+  onOpenSupportUrl: (url) => api.openExternal(url || SUPPORT_URL_DEFAULT),
+  onMenuOpen: () => {
+    syncHostSettingsThemeAttrs();
+    void refreshAccountsOverview({ silent: true });
+  }
+});
+
+// 监听宿主明暗主题与强调色变更
+let themeObserver = null;
+let themeMediaQuery = null;
+const onThemeMediaChange = () => {
+  if (disposed) return;
+  syncHostSettingsThemeAttrs();
+  sidebarAccountCtrl?.syncTheme?.();
+  hostSettingsCtrl?.syncThemeToPageHost?.();
+};
+
+function startThemeWatch() {
+  try {
+    if (typeof MutationObserver === 'function' && typeof document !== 'undefined') {
+      themeObserver = new MutationObserver(() => {
+        if (disposed) return;
+        syncHostSettingsThemeAttrs();
+        sidebarAccountCtrl?.syncTheme?.();
+        hostSettingsCtrl?.syncThemeToPageHost?.();
+      });
+      if (document.documentElement) {
+        themeObserver.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ['data-theme', 'class', 'style']
+        });
+      }
+      if (document.body) {
+        themeObserver.observe(document.body, {
+          attributes: true,
+          attributeFilter: ['data-theme', 'class', 'style']
+        });
+      }
+    }
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      themeMediaQuery = window.matchMedia('(prefers-color-scheme: light)');
+      if (typeof themeMediaQuery.addEventListener === 'function') {
+        themeMediaQuery.addEventListener('change', onThemeMediaChange);
+      }
+    }
+  } catch { }
+}
+
+function boot() {
+  if (disposed) return;
+  syncHostSettingsThemeAttrs();
+  startThemeWatch();
+  sidebarAccountCtrl.start({ watchDom: true });
+  hostSettingsCtrl.start({ watchDom: true });
+  // 启动后仅拉取一次初始状态与当前宿主额度，不开启高频轮询
+  void Promise.allSettled([
+    refreshModulesStatus(),
+    refreshAccountsOverview({ silent: true }),
+    previewAntigravityTools()
+  ]).then(() => {
+    if (!disposed) {
+      renderAllUi(true);
+      void syncQuotaFromHost(false, { manual: false });
+    }
+  });
+}
+
+function disposeAll() {
+  if (disposed) return;
+  disposed = true;
+  if (nsHostToastTimer) { clearTimeout(nsHostToastTimer); nsHostToastTimer = null; }
+  try { themeObserver?.disconnect?.(); } catch { }
+  themeObserver = null;
+  try {
+    if (themeMediaQuery && typeof themeMediaQuery.removeEventListener === 'function') {
+      themeMediaQuery.removeEventListener('change', onThemeMediaChange);
+    }
+  } catch { }
+  themeMediaQuery = null;
+  try { sidebarAccountCtrl?.dispose?.(); } catch { }
+  try { hostSettingsCtrl?.dispose?.(); } catch { }
+  try { accountSwitchOverlayCtrl?.dispose?.(); } catch { }
+  try { document.getElementById('ag-direct-api-guard-modal')?.remove?.(); } catch { }
+  try { document.getElementById(GLOBAL_TOAST_ID)?.remove?.(); } catch { }
+  try { document.getElementById(AG_UI_FEEDBACK_STYLE_ID)?.remove?.(); } catch { }
+  if (typeof window !== 'undefined') {
+    if (window.__agAccountSwitcherDispose === disposeAll) {
+      delete window.__agAccountSwitcherDispose;
+    }
+    if (window.__agAccountSwitcher?.dispose === disposeAll) {
+      delete window.__agAccountSwitcher;
+    }
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.__agAccountSwitcherDispose = disposeAll;
+  window.__agAccountSwitcher = {
+    version: METER_RENDERER_VERSION,
+    sidebarAccountCtrl,
+    hostSettingsCtrl,
+    accountSwitchOverlayCtrl,
+    openAccountsPage: openPluginAccountsTab,
+    refreshOverview: () => refreshAccountsOverview({ silent: true }),
+    refreshQuota: (force) => syncQuotaFromHost(force, { manual: true }),
+    dispose: disposeAll
+  };
+}
+
+if (typeof document !== 'undefined' && document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', boot, { once: true });
+} else {
+  boot();
+}

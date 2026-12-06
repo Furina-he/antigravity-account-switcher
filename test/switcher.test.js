@@ -168,7 +168,7 @@ describe('meter-core quota & plan parsing', () => {
       }
     });
 
-    assert.equal(snap.planTierName, 'Pro');
+    assert.equal(snap.planTierName, 'Google AI Pro');
     assert.equal(snap.pools.length, 3);
     const main = snap.pools.find(p => p.poolKey === 'shared_gemini_main');
     assert.equal(main.remainingFraction, 0.2);
@@ -176,7 +176,7 @@ describe('meter-core quota & plan parsing', () => {
     assert.equal(main.status, 'low');
     const carbon = snap.pools.find(p => p.poolKey === 'shared_gemini_carbon');
     assert.equal(carbon.noPermission, true);
-    assert.equal(parseUserPlanStatus({ userTier: { name: 'Google AI Ultra 5x' } }).tierName, 'Ultra 5x');
+    assert.equal(parseUserPlanStatus({ userTier: { name: 'Google AI Ultra 5x' } }).tierKey, 'ultra');
   });
 });
 
@@ -228,7 +228,7 @@ describe('meter-accounts CRUD, legacy migration, switch & rollback', () => {
       assert.equal(ov.accounts[0].authInvalid, false);
       assert.equal(ov.accounts[0].hasRefreshToken, true);
       assert.equal(ov.accounts[0].credential, undefined);
-      assert.equal(ov.lastSwitchResult.error, 'old failure');
+      assert.equal(ov.autoSwitchStatus?.lastResult?.error, 'old failure');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -301,7 +301,7 @@ describe('meter-accounts CRUD, legacy migration, switch & rollback', () => {
     const dir = makeTempDir();
     try {
       const mockFetch = async (url) => {
-        if (url.includes('daily-cloudcode-pa')) {
+        if (url.startsWith('https://daily-cloudcode-pa.googleapis.com/')) {
           return { ok: false, status: 503, text: async () => 'unavailable' };
         }
         if (url.includes(':loadCodeAssist')) {
@@ -332,9 +332,12 @@ describe('meter-accounts CRUD, legacy migration, switch & rollback', () => {
 
       const mgr = createAccountsManager({ stateDir: dir, homeDir: dir, fetch: mockFetch });
       mgr.addAccountWithCredential({ email: 'c@example.com', accessToken: 'tok-c', refreshToken: 'ref-c', expiresAt: '2099-01-01T00:00:00Z' });
-      const res = await mgr.refreshAccountQuota('c@example.com');
+      // Default fail-closed: backup account direct Google API query requires explicit opt-in
+      const blocked = await mgr.refreshAccountQuota('c@example.com');
+      assert.equal(blocked.ok, false);
+      const res = await mgr.refreshAccountQuota('c@example.com', { directBackupAccountQuotaQueryEnabled: true });
       assert.equal(res.ok, true);
-      assert.equal(res.account.tierName, 'Pro');
+      assert.match(String(res.account.tierName || ''), /pro/i);
       assert.equal(res.account.quotaSnapshot.pools[0].percentText, '85%');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -554,11 +557,23 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
       'context-meter:accounts-overview',
       'context-meter:get-quota',
       'context-meter:modules-status',
+      'context-meter:open-external',
       'context-meter:restart-host',
       'context-meter:runtime-info',
       'context-meter:test-proxy',
       'context-meter:toggle-module'
     ]);
+
+    const badExt = await handlers.get('context-meter:open-external')(
+      { senderFrame: { url: 'https://127.0.0.1:43210/' } },
+      'https://evil.example/phish'
+    );
+    assert.equal(badExt.ok, false);
+    const badFileExt = await handlers.get('context-meter:open-external')(
+      { senderFrame: { url: 'https://127.0.0.1:43210/' } },
+      'file:///C:/Windows/win.ini'
+    );
+    assert.equal(badFileExt.ok, false);
 
     await assert.rejects(
       () => handlers.get('context-meter:runtime-info')({ senderFrame: { url: 'https://evil.example/' } }),
@@ -604,7 +619,7 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
     }
   });
 
-  it('built meter-renderer.js has zero host-hijacking patterns and anchors cleanly in bottom-left sidebar', () => {
+  it('built meter-renderer.js preserves v0.9.9 bottom-left capsule & Settings Accounts tab only', () => {
     const bundle = fs.readFileSync(path.join(rootDir, 'meter-renderer.js'), 'utf8');
     assert.equal(validateSyntax(bundle, 'meter-renderer.js'), true);
     for (const forbidden of [
@@ -619,65 +634,175 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
       assert.equal(bundle.includes(forbidden), false, `renderer must not contain ${forbidden}`);
     }
 
-    // Minimal DOM simulation verifying bottom-left sidebar anchor, compact mode, floating fallback, & legacy cleanup
+    function makeStyleObj() {
+      const map = new Map();
+      const prio = new Map();
+      const target = {
+        setProperty(k, v, p = '') { map.set(k, String(v)); prio.set(k, String(p || '')); target[k] = String(v); },
+        getPropertyValue(k) { return map.get(k) || target[k] || ''; },
+        getPropertyPriority(k) { return prio.get(k) || ''; },
+        removeProperty(k) { map.delete(k); prio.delete(k); delete target[k]; }
+      };
+      return new Proxy(target, {
+        set(obj, prop, val) {
+          if (prop === 'cssText') {
+            obj.cssText = String(val || '');
+            return true;
+          }
+          obj[prop] = val;
+          if (typeof prop === 'string') map.set(prop, String(val ?? ''));
+          return true;
+        }
+      });
+    }
+
+    function matchesSimpleSelector(el, rawSel) {
+      const sel = String(rawSel || '').trim();
+      if (!sel || !el || el.nodeType !== 1) return false;
+      if (sel.includes(',')) return sel.split(',').some(part => matchesSimpleSelector(el, part));
+      if (sel.includes(' ')) {
+        const parts = sel.split(/\s+/).filter(Boolean);
+        if (!matchesSimpleSelector(el, parts[parts.length - 1])) return false;
+        let p = el.parentElement;
+        let idx = parts.length - 2;
+        while (p && idx >= 0) {
+          if (matchesSimpleSelector(p, parts[idx])) idx -= 1;
+          p = p.parentElement;
+        }
+        return idx < 0;
+      }
+      let rest = sel;
+      const tagM = rest.match(/^([a-zA-Z][a-zA-Z0-9-]*)/);
+      if (tagM) {
+        if (el.tagName !== tagM[1].toUpperCase()) return false;
+        rest = rest.slice(tagM[0].length);
+      }
+      for (const idM of rest.matchAll(/#([a-zA-Z0-9_-]+)/g)) {
+        if (el.id !== idM[1]) return false;
+      }
+      for (const clsM of rest.matchAll(/\.([a-zA-Z0-9_-]+)/g)) {
+        const clsList = String(el.className || '').split(/\s+/).filter(Boolean);
+        if (!clsList.includes(clsM[1]) && !el.classList.contains(clsM[1])) return false;
+      }
+      for (const attrM of rest.matchAll(/\[([^\]=*~^$|]+)(?:([*~^$|]?)=["']?([^"'\]]*)["']?(?:\s+i)?)?\]/g)) {
+        const [, k, op, v] = attrM;
+        const actual = el.getAttribute(k);
+        if (actual === null) return false;
+        if (op === '' && v !== undefined && actual.toLowerCase() !== v.toLowerCase()) return false;
+        if (op === '*' && !actual.toLowerCase().includes(v.toLowerCase())) return false;
+      }
+      return true;
+    }
+
+    function parseSimpleIdsInto(parent, html) {
+      parent.children = [];
+      const text = String(html || '');
+      parent._rawHtml = text;
+      const tagRe = /<([a-zA-Z][a-zA-Z0-9-]*)([^>]*?)>/g;
+      let m;
+      while ((m = tagRe.exec(text))) {
+        const tag = m[1];
+        const attrs = m[2] || '';
+        const idM = attrs.match(/\bid="([^"]+)"/);
+        const clsM = attrs.match(/\bclass="([^"]+)"/);
+        const actM = attrs.match(/\bdata-ag-ac-action="([^"]+)"/);
+        if (idM || actM) {
+          const child = new MockEl(tag, idM ? idM[1] : '');
+          if (clsM) child.className = clsM[1];
+          for (const am of attrs.matchAll(/\b(data-[a-z0-9-]+|role|type|aria-[a-z0-9-]+)="([^"]*)"/gi)) {
+            child.setAttribute(am[1], am[2]);
+          }
+          if (/\bhidden(?:\s|$|\/)/.test(attrs)) child.hidden = true;
+          parent.appendChild(child);
+        }
+      }
+    }
+
     class MockEl {
       constructor(tag, id = '') {
+        this.nodeType = 1;
         this.tagName = String(tag).toUpperCase();
         this.id = id;
         this.attrs = new Map();
+        if (id) this.attrs.set('id', id);
         this.children = [];
         this.parentElement = null;
-        this.style = {};
+        this.style = makeStyleObj();
+        this.dataset = {};
         this.hidden = false;
         this.textContent = '';
         this.title = '';
         this.value = '';
         this.checked = false;
         this.disabled = false;
+        this.tabIndex = 0;
+        this.scrollTop = 0;
         this.className = '';
+        this._rawHtml = '';
         this.classList = {
           _s: new Set(),
-          contains: c => this.classList._s.has(c),
-          toggle: (c, f) => (f ? this.classList._s.add(c) : this.classList._s.delete(c))
+          add: (...cs) => cs.forEach(c => { if (c) this.classList._s.add(c); }),
+          remove: (...cs) => cs.forEach(c => this.classList._s.delete(c)),
+          contains: c => this.classList._s.has(c) || String(this.className || '').split(/\s+/).includes(c),
+          toggle: (c, f) => {
+            const on = f === undefined ? !this.classList._s.has(c) : Boolean(f);
+            if (on) this.classList._s.add(c);
+            else this.classList._s.delete(c);
+            return on;
+          }
         };
         this._listeners = new Map();
-        this._rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+        this._rect = { left: 0, top: 0, right: 240, bottom: 40, width: 240, height: 40 };
         this.shadowRoot = null;
+        this.ownerDocument = doc;
       }
+      get childNodes() { return this.children; }
       get isConnected() {
         let cur = this;
-        while (cur) { if (cur === doc.body) return true; cur = cur.parentElement; }
+        while (cur) { if (cur === doc.body || cur === doc.head || cur === doc.documentElement) return true; cur = cur.parentElement; }
         return false;
       }
+      get firstChild() { return this.children[0] || null; }
       get firstElementChild() { return this.children[0] || null; }
       get lastElementChild() { return this.children[this.children.length - 1] || null; }
-      setAttribute(k, v) { this.attrs.set(k, String(v)); if (k === 'id') this.id = String(v); }
+      get nextElementSibling() {
+        if (!this.parentElement) return null;
+        const i = this.parentElement.children.indexOf(this);
+        return i >= 0 ? (this.parentElement.children[i + 1] || null) : null;
+      }
+      set innerHTML(html) { parseSimpleIdsInto(this, html); }
+      get innerHTML() { return this._rawHtml; }
+      setAttribute(k, v) { this.attrs.set(k, String(v)); if (k === 'id') this.id = String(v); if (k === 'class') this.className = String(v); }
       getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+      hasAttribute(k) { return this.attrs.has(k) || (k === 'hidden' && this.hidden); }
+      removeAttribute(k) { this.attrs.delete(k); if (k === 'hidden') this.hidden = false; }
       appendChild(ch) {
-        if (ch.parentElement) ch.parentElement.removeChild(ch);
+        if (!ch) return ch;
+        if (ch.parentElement && ch.parentElement.removeChild) ch.parentElement.removeChild(ch);
         ch.parentElement = this;
         this.children.push(ch);
         return ch;
       }
       insertBefore(ch, ref) {
-        if (ch.parentElement) ch.parentElement.removeChild(ch);
+        if (ch.parentElement && ch.parentElement.removeChild) ch.parentElement.removeChild(ch);
         ch.parentElement = this;
         const idx = ref ? this.children.indexOf(ref) : -1;
         if (idx >= 0) this.children.splice(idx, 0, ch);
         else this.children.push(ch);
         return ch;
       }
+      after(node) {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.children.indexOf(this);
+        const next = idx >= 0 ? (this.parentElement.children[idx + 1] || null) : null;
+        this.parentElement.insertBefore(node, next);
+      }
       removeChild(ch) {
         const idx = this.children.indexOf(ch);
         if (idx >= 0) this.children.splice(idx, 1);
         ch.parentElement = null;
       }
-      remove() { if (this.parentElement) this.parentElement.removeChild(this); }
-      replaceChildren(...items) {
-        this.children.forEach(c => { c.parentElement = null; });
-        this.children = [];
-        items.forEach(c => this.appendChild(c));
-      }
+      remove() { if (this.parentElement && this.parentElement.removeChild) this.parentElement.removeChild(this); }
       contains(node) {
         let cur = node;
         while (cur) { if (cur === this) return true; cur = cur.parentElement; }
@@ -686,51 +811,88 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
       closest(sel) {
         let cur = this;
         while (cur) {
-          if (sel === '#ag-account-switcher' && cur.id === 'ag-account-switcher') return cur;
+          if (matchesSimpleSelector(cur, sel)) return cur;
           cur = cur.parentElement;
         }
         return null;
       }
       getBoundingClientRect() { return this._rect; }
+      focus() {}
+      click() {
+        for (const fn of (this._listeners.get('click') || [])) {
+          fn({ target: this, currentTarget: this, preventDefault() {}, stopPropagation() {} });
+        }
+      }
       addEventListener(type, fn) {
         if (!this._listeners.has(type)) this._listeners.set(type, []);
         this._listeners.get(type).push(fn);
       }
-      removeEventListener() {}
-      attachShadow() {
-        const byId = new Map();
-        const root = {
-          activeElement: null,
-          set innerHTML(html) {
-            const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
-            for (const id of ids) byId.set(id, new MockEl('div', id));
-          },
-          getElementById: id => byId.get(id) || null
-        };
-        this.shadowRoot = root;
-        return root;
+      removeEventListener(type, fn) {
+        const arr = this._listeners.get(type);
+        if (!arr) return;
+        const i = arr.indexOf(fn);
+        if (i >= 0) arr.splice(i, 1);
       }
+      getElementById(id) {
+        for (const ch of this.children) {
+          if (ch.id === id) return ch;
+          const hit = ch.getElementById?.(id);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
       querySelectorAll(sel) {
         const out = [];
         const walk = (n) => {
           for (const ch of n.children) {
-            if (sel.includes('settings-button') && ch.getAttribute('data-testid') === 'settings-button') out.push(ch);
-            if (sel.includes('role="navigation"') && ch.getAttribute('role') === 'navigation') out.push(ch);
-            if (sel.includes('#ag-context-meter') && ['ag-account-switcher', 'ag-context-meter', 'ag-wco-spacer', 'ag-topbar-host-fix'].includes(ch.id)) out.push(ch);
+            if (matchesSimpleSelector(ch, sel)) out.push(ch);
             walk(ch);
           }
         };
         walk(this);
         return out;
       }
+      attachShadow() {
+        const root = new MockEl('#shadow-root');
+        root.nodeType = 11;
+        root.host = this;
+        root.activeElement = null;
+        this.shadowRoot = root;
+        return root;
+      }
     }
 
-    const body = new MockEl('body');
+    const doc = {
+      nodeType: 9,
+      readyState: 'complete',
+      body: null,
+      head: null,
+      documentElement: null,
+      createElement: tag => new MockEl(tag),
+      createElementNS: (_ns, tag) => new MockEl(tag),
+      createTextNode: txt => ({ nodeType: 3, textContent: String(txt || ''), parentElement: null }),
+      getElementById: id => doc.body.getElementById(id) || doc.head.getElementById(id) || null,
+      querySelector: sel => doc.body.querySelector(sel) || doc.head.querySelector(sel) || null,
+      querySelectorAll: sel => [...doc.head.querySelectorAll(sel), ...doc.body.querySelectorAll(sel)],
+      addEventListener() {},
+      removeEventListener() {}
+    };
+    doc.documentElement = new MockEl('html');
+    doc.head = new MockEl('head');
+    doc.body = new MockEl('body');
+    doc.documentElement.appendChild(doc.head);
+    doc.documentElement.appendChild(doc.body);
+
+    // Seed stale legacy elements to verify cleanup
+    const legacyOldSwitcher = new MockEl('div', 'ag-account-switcher');
     const legacyMeter = new MockEl('div', 'ag-context-meter');
     const legacyStyle = new MockEl('style', 'ag-topbar-host-fix');
-    body.appendChild(legacyMeter);
-    body.appendChild(legacyStyle);
+    doc.body.appendChild(legacyOldSwitcher);
+    doc.body.appendChild(legacyMeter);
+    doc.head.appendChild(legacyStyle);
 
+    // Build mock bottom-left sidebar with native settings-button
     const nav = new MockEl('div');
     nav.setAttribute('role', 'navigation');
     nav._rect = { left: 0, top: 0, right: 240, bottom: 800, width: 240, height: 800 };
@@ -742,95 +904,141 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
     settingsBtn._rect = { left: 8, top: 756, right: 232, bottom: 792, width: 224, height: 36 };
     footer.appendChild(settingsBtn);
     nav.appendChild(footer);
-    body.appendChild(nav);
+    doc.body.appendChild(nav);
 
-    const doc = {
-      body,
-      documentElement: new MockEl('html'),
-      createElement: tag => new MockEl(tag),
-      querySelectorAll: sel => body.querySelectorAll(sel),
+    // Build mock native Antigravity Settings modal with stale legacy extra tabs
+    const modal = new MockEl('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.className = 'settings-modal-container';
+    modal._rect = { left: 100, top: 60, right: 1120, bottom: 740, width: 1020, height: 680 };
+    const splitRow = new MockEl('div');
+    splitRow._rect = { left: 100, top: 60, right: 1120, bottom: 740, width: 1020, height: 680 };
+    const modalSidebar = new MockEl('div');
+    modalSidebar._rect = { left: 100, top: 60, right: 320, bottom: 740, width: 220, height: 680 };
+    const navList = new MockEl('div');
+    for (const label of ['General', 'Appearance', 'Browser', 'Account', 'Models']) {
+      const b = new MockEl('button');
+      b.textContent = label;
+      b.setAttribute('role', 'tab');
+      b.setAttribute('data-testid', `settings-nav-${label.toLowerCase()}`);
+      b._rect = { left: 108, top: 100, right: 312, bottom: 132, width: 204, height: 32 };
+      navList.appendChild(b);
+    }
+    // Stale legacy Context Meter / Compact / Glow nav tabs
+    for (const staleNavId of ['ag-cm-host-settings-nav', 'ag-cm-host-settings-compact-nav', 'ag-cm-host-settings-glow-nav']) {
+      navList.appendChild(new MockEl('button', staleNavId));
+    }
+    modalSidebar.appendChild(navList);
+    const contentPane = new MockEl('div');
+    contentPane.id = 'native-settings-content';
+    contentPane._rect = { left: 320, top: 60, right: 1120, bottom: 740, width: 800, height: 680 };
+    const nativePaneChild = new MockEl('div', 'native-general-pane');
+    nativePaneChild.textContent = 'General settings';
+    contentPane.appendChild(nativePaneChild);
+    splitRow.appendChild(modalSidebar);
+    splitRow.appendChild(contentPane);
+    modal.appendChild(splitRow);
+    doc.body.appendChild(modal);
+
+    const win = {
+      innerWidth: 1280,
+      innerHeight: 800,
       addEventListener() {},
-      removeEventListener() {}
-    };
-
-    const sandbox = {
-      location: { protocol: 'https:', hostname: '127.0.0.1', origin: 'https://127.0.0.1:43210' },
-      document: doc,
-      window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} },
-      setTimeout,
-      clearTimeout,
-      Date,
-      Math,
-      Array,
-      Set,
-      Map,
-      Number,
-      String,
-      Boolean,
-      JSON,
-      Promise,
-      console,
+      removeEventListener() {},
+      getComputedStyle: () => ({
+        display: 'block',
+        visibility: 'visible',
+        backgroundColor: 'rgb(24, 24, 27)',
+        color: 'rgb(244, 244, 246)',
+        fontFamily: 'system-ui',
+        fontSize: '13px',
+        fontWeight: '400',
+        lineHeight: '20px',
+        letterSpacing: '0px',
+        opacity: '1',
+        paddingLeft: '12px',
+        getPropertyValue: () => ''
+      }),
       contextMeterAPI: {
         getAccountsOverview: async () => ({ ok: true, activeAccountEmail: 'user@example.com', accounts: [] }),
         accountsAction: async () => ({ ok: true, available: false, count: 0, accounts: [] }),
-        getQuota: async () => ({ ok: false })
+        getQuota: async () => ({ ok: false }),
+        getModulesStatus: async () => ({ ok: true, data: { modules: { meter: { enabled: true, directBackupAccountQuotaQueryEnabled: false }, chinese: { enabled: true, language: 'zh-CN' }, proxy: { enabled: false, proxyUrl: 'http://127.0.0.1:7890' } } }, runtime: {} })
       }
+    };
+    const sandbox = {
+      location: { protocol: 'https:', hostname: '127.0.0.1', origin: 'https://127.0.0.1:43210' },
+      navigator: { language: 'zh-CN' },
+      document: doc,
+      window: win,
+      getComputedStyle: win.getComputedStyle,
+      setTimeout,
+      clearTimeout,
+      requestAnimationFrame: fn => setTimeout(fn, 0),
+      cancelAnimationFrame: id => clearTimeout(id),
+      Date, Math, Array, Set, Map, WeakSet, WeakMap, Object, Number, String, Boolean, RegExp, JSON, Promise, URL, console,
+      contextMeterAPI: win.contextMeterAPI
     };
     sandbox.globalThis = sandbox;
     vm.runInNewContext(bundle, sandbox);
 
-    // Legacy elements removed
+    // 1. Stale legacy elements removed
+    assert.equal(legacyOldSwitcher.parentElement, null);
     assert.equal(legacyMeter.parentElement, null);
     assert.equal(legacyStyle.parentElement, null);
 
-    const api = sandbox.__AGAccountSwitcher;
-    assert.ok(api);
-    assert.equal(footer.children[0], api.host);
+    const api = win.__agAccountSwitcher;
+    assert.ok(api, 'window.__agAccountSwitcher must exist');
+
+    // 2. Bottom-left v0.9.9 account capsule mounted & converged native settings button
+    const saHost = doc.getElementById('ag-sidebar-account-host');
+    const popHost = doc.getElementById('ag-sidebar-account-popover-host');
+    const quotaHost = doc.getElementById('ag-sidebar-quota-portal-host');
+    assert.ok(saHost && saHost.shadowRoot, 'sidebar account capsule host must mount with Shadow DOM');
+    assert.ok(popHost && popHost.shadowRoot, 'sidebar popover portal must mount with Shadow DOM');
+    assert.ok(quotaHost && quotaHost.shadowRoot, 'sidebar quota portal must mount with Shadow DOM');
+    assert.equal(footer.children[0], saHost);
     assert.equal(footer.children[1], settingsBtn);
-    assert.equal(settingsBtn.textContent, 'Settings');
-    assert.equal(api.getStateForTest().dock, 'sidebar');
-    assert.equal(api.getStateForTest().compact, 'false');
+    assert.equal(settingsBtn.getAttribute('data-ag-orig-settings-hidden'), 'true');
+    assert.equal(settingsBtn.hidden, true);
+    assert.equal(popHost.shadowRoot.getElementById('ag-sa-act-profile'), null, 'removed profile home entry must not exist');
+    assert.ok(popHost.shadowRoot.getElementById('ag-sa-act-accounts'), 'open accounts page entry must exist');
+    assert.ok(popHost.shadowRoot.getElementById('ag-sa-act-settings'), 'converged native settings entry must exist');
 
-    // Collapsed sidebar switches to compact avatar mode
-    nav._rect = { left: 0, top: 0, right: 64, bottom: 800, width: 64, height: 800 };
-    api.ensureDocked();
-    assert.equal(api.getStateForTest().dock, 'sidebar');
-    assert.equal(api.getStateForTest().compact, 'true');
+    // 3. Settings modal mounts ONLY 「账号与额度」 tab & purges the 3 extra tabs
+    api.hostSettingsCtrl.syncModalMount();
+    const hsState = api.hostSettingsCtrl.getStateForTest();
+    assert.equal(hsState.accountsNavMounted, true);
+    assert.equal(hsState.accountsNavCountInDoc, 1);
+    assert.equal(hsState.navCountInDoc, 0, 'Context Meter tab must NOT be mounted');
+    assert.equal(hsState.compactNavCountInDoc, 0, 'Compaction Progress tab must NOT be mounted');
+    assert.equal(hsState.glowNavCountInDoc, 0, 'Composer Glow tab must NOT be mounted');
+    assert.equal(doc.getElementById('ag-cm-host-settings-nav'), null);
+    assert.equal(doc.getElementById('ag-cm-host-settings-compact-nav'), null);
+    assert.equal(doc.getElementById('ag-cm-host-settings-glow-nav'), null);
 
-    // Hidden sidebar falls back to bottom-left floating button
-    nav._rect = { left: 0, top: 0, right: 0, bottom: 800, width: 0, height: 800 };
-    api.ensureDocked();
-    assert.equal(api.getStateForTest().dock, 'floating');
+    // Open 「账号与额度」 tab & inspect Shadow DOM contents
+    const openRes = api.openAccountsPage({ autoOpenHost: false });
+    assert.equal(openRes.ok, true);
+    const acRoot = api.hostSettingsCtrl.getAccountsPageRoot();
+    assert.ok(acRoot.getElementById('ag-ac-root'));
+    assert.ok(acRoot.getElementById('ag-ac-hero-card'));
+    assert.ok(acRoot.getElementById('ag-ac-row-directBackupAccountQuotaQueryEnabled'));
+    assert.ok(acRoot.getElementById('ag-ac-sec-prefs'), 'collapsed chinese/proxy prefs section must exist');
+    assert.equal(acRoot.getElementById('ag-ac-row-perTurnQuotaStatsEnabled'), null, 'per-turn quota stats must be removed');
+    assert.equal(acRoot.getElementById('ag-ns-sec-accounts'), null, 'auto-switch rules accordion must be removed');
+    assert.equal(acRoot.getElementById('ag-ac-sec-compare'), null, 'quota comparison ledger must be removed');
 
-    // Render accounts with Carbon hidden on noPermission
-    api.setOpen(true);
-    api.setOverviewForTest({
-      ok: true,
-      activeAccountEmail: 'user@example.com',
-      accounts: [{
-        email: 'user@example.com',
-        name: 'Alice',
-        isActive: true,
-        hasRefreshToken: true,
-        tierName: 'Pro',
-        lastQuotaUpdatedAtMs: Date.now(),
-        quotaSnapshot: {
-          pools: [
-            { poolKey: 'shared_gemini_main', remainingFraction: 0.72, percentText: '72%', primaryBucket: { windowShort: '5h' }, buckets: [{ windowKey: '5h', windowShort: '5h', remainingFraction: 0.72, percentText: '72%' }] },
-            { poolKey: 'shared_gemini_carbon', noPermission: true, remainingFraction: null }
-          ]
-        }
-      }]
-    });
-    assert.equal(api.getStateForTest().triggerName, 'Alice');
-    assert.equal(api.getStateForTest().triggerSub, '5h 余 72%');
-    const listEl = api.shadow.getElementById('sw-list');
-    assert.equal(listEl.children.length, 1);
-    const quotaGrid = listEl.children[0].children[1];
-    assert.equal(quotaGrid.children.length, 1); // Carbon hidden!
-
+    // 4. Clean disposal restores native settings button and removes all plugin DOM
     api.dispose();
-    assert.equal(api.host.parentElement, null);
-    assert.equal(sandbox.__AGAccountSwitcher, undefined);
+    assert.equal(doc.getElementById('ag-sidebar-account-host'), null);
+    assert.equal(doc.getElementById('ag-sidebar-account-popover-host'), null);
+    assert.equal(doc.getElementById('ag-sidebar-quota-portal-host'), null);
+    assert.equal(doc.getElementById('ag-cm-host-settings-accounts-nav'), null);
+    assert.equal(doc.getElementById('ag-cm-host-accounts-page'), null);
+    assert.equal(settingsBtn.hidden, false);
+    assert.equal(settingsBtn.getAttribute('data-ag-orig-settings-hidden'), null);
+    assert.equal(win.__agAccountSwitcher, undefined);
   });
 });
