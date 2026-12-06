@@ -1,0 +1,13 @@
+# Local runtime & backups
+installation.json
+.live-session.json
+*.bak
+*.tmp
+*.log
+backups/
+
+# Dependencies & OS artifacts
+node_modules/
+.DS_Store
+Thumbs.db
+*.asar

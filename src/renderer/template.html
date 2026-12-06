@@ -1,0 +1,98 @@
+<button id="sw-trigger" class="trigger-btn" type="button" aria-expanded="false" aria-haspopup="dialog" title="切换账号与查看额度">
+  <span class="avatar" id="sw-trigger-avatar">
+    <span id="sw-trigger-initial">A</span>
+    <span class="status-dot" id="sw-trigger-dot" data-level="normal"></span>
+  </span>
+  <span class="trigger-meta">
+    <span class="trigger-name" id="sw-trigger-name">账号</span>
+    <span class="trigger-sub" id="sw-trigger-sub"></span>
+  </span>
+  <svg class="trigger-chevron" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M4.5 9.5L8 6l3.5 3.5" />
+  </svg>
+</button>
+
+<section id="sw-popover" class="popover" hidden role="dialog" aria-label="账号切换与剩余额度">
+  <header class="pop-header">
+    <div class="pop-title-group">
+      <span class="pop-title">账号与额度</span>
+      <span id="sw-count" class="count-pill">0</span>
+    </div>
+    <div class="pop-header-actions">
+      <button id="sw-btn-refresh" class="icon-btn" type="button" title="刷新全部账号额度" aria-label="刷新全部账号额度">
+        <svg id="sw-refresh-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67" />
+          <path d="M13.5 2.75v2.75h-2.75" />
+        </svg>
+      </button>
+      <button id="sw-btn-settings" class="icon-btn" type="button" aria-pressed="false" title="汉化与代理设置" aria-label="汉化与代理设置">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="2.2" />
+          <path d="M8 1.8v1.4M8 12.8v1.4M3.6 3.6l1 1M11.4 11.4l1 1M1.8 8h1.4M12.8 8h1.4M3.6 12.4l1-1M11.4 4.6l1-1" />
+        </svg>
+      </button>
+      <button id="sw-btn-close" class="icon-btn" type="button" title="关闭" aria-label="关闭">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+          <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <div id="sw-settings" class="settings-drawer" hidden>
+    <div class="setting-row">
+      <div class="setting-label-wrap">
+        <span class="setting-title">界面汉化</span>
+        <span class="setting-desc" id="sw-zh-desc">简体中文界面翻译（重启生效）</span>
+      </div>
+      <label class="switch-toggle">
+        <input id="sw-chk-chinese" type="checkbox" />
+        <span class="switch-track"></span>
+      </label>
+    </div>
+
+    <div class="setting-row">
+      <div class="setting-label-wrap">
+        <span class="setting-title">免 TUN 本地代理</span>
+        <span class="setting-desc" id="sw-proxy-desc">支持 HTTP / SOCKS5（重启生效）</span>
+      </div>
+      <label class="switch-toggle">
+        <input id="sw-chk-proxy" type="checkbox" />
+        <span class="switch-track"></span>
+      </label>
+    </div>
+
+    <div class="proxy-input-row">
+      <input id="sw-inp-proxy" class="proxy-input" type="text" placeholder="http://127.0.0.1:7897" spellcheck="false" autocomplete="off" />
+      <button id="sw-btn-proxy-save" class="btn btn-sm" type="button">保存</button>
+      <button id="sw-btn-proxy-test" class="btn btn-sm" type="button">测试</button>
+    </div>
+
+    <div id="sw-settings-note" class="settings-note" hidden></div>
+
+    <div id="sw-restart-row" class="restart-row" hidden>
+      <span class="setting-desc">设置已保存，需重启客户端生效</span>
+      <button id="sw-btn-restart" class="btn btn-sm btn-primary" type="button">立即重启</button>
+    </div>
+  </div>
+
+  <div class="action-bar">
+    <button id="sw-btn-oauth" class="btn btn-primary" type="button">+ 添加账号</button>
+    <button id="sw-btn-import-cur" class="btn" type="button">导入当前</button>
+    <button id="sw-btn-import-tools" class="btn" type="button" hidden>导入 Tools</button>
+  </div>
+
+  <div id="sw-feedback" class="feedback" hidden role="status" aria-live="polite"></div>
+  <div id="sw-list" class="acct-list"></div>
+
+  <div id="sw-modal" class="modal-overlay" hidden role="alertdialog" aria-modal="true" aria-labelledby="sw-modal-title">
+    <div class="modal-card">
+      <div id="sw-modal-title" class="modal-title">移除账号</div>
+      <div id="sw-modal-body" class="modal-body"></div>
+      <div class="modal-actions">
+        <button id="sw-modal-cancel" class="btn btn-sm" type="button">取消</button>
+        <button id="sw-modal-confirm" class="btn btn-sm btn-danger" type="button">确认移除</button>
+      </div>
+    </div>
+  </div>
+</section>

@@ -1,0 +1,35 @@
+{
+  "name": "antigravity-account-switcher",
+  "version": "1.0.0",
+  "description": "极简的 Antigravity 桌面客户端多账号切换与额度查看插件（保留可选汉化与免 TUN 代理，零顶栏与请求拦截）",
+  "main": "cli.js",
+  "bin": {
+    "antigravity-account-switcher": "./cli.js"
+  },
+  "engines": {
+    "node": ">=22.4.0"
+  },
+  "scripts": {
+    "build:renderer": "node scripts/build-renderer.js",
+    "pretest": "node scripts/build-renderer.js",
+    "test": "node --test test/switcher.test.js",
+    "install-patch": "node cli.js install",
+    "live": "node cli.js live",
+    "status": "node cli.js status",
+    "check": "node cli.js check",
+    "restore": "node cli.js restore",
+    "uninstall-patch": "node cli.js restore"
+  },
+  "keywords": [
+    "antigravity",
+    "google-antigravity",
+    "account-switcher",
+    "quota",
+    "electron"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Furina-he/antigravity-account-switcher.git"
+  },
+  "license": "MIT"
+}
