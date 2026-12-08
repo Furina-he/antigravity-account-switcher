@@ -344,26 +344,58 @@ describe('meter-accounts CRUD, legacy migration, switch & rollback', () => {
     }
   });
 
-  it('imports accounts from ~/.antigravity_tools/accounts.json without touching source files', () => {
+  it('imports accounts from ~/.antigravity_tools/accounts.json and re-imports previously removed accounts on explicit Tools import', async () => {
     const dir = makeTempDir();
     try {
       const toolsDir = path.join(dir, '.antigravity_tools', 'accounts');
       fs.mkdirSync(toolsDir, { recursive: true });
       fs.writeFileSync(path.join(dir, '.antigravity_tools', 'accounts.json'), JSON.stringify({
-        accounts: [{ id: 'u1', email: 'tools@example.com', name: 'Tools User' }]
+        accounts: [
+          { id: 'u1', email: 'tools1@example.com', name: 'Tools User 1' },
+          { id: 'u2', email: 'tools2@example.com', name: 'Tools User 2' }
+        ]
       }));
       fs.writeFileSync(path.join(toolsDir, 'u1.json'), JSON.stringify({
-        token: { refresh_token: '1//tools-ref', access_token: 'ya29.tools' }
+        token: { refresh_token: '1//tools-ref-1', access_token: 'ya29.tools-1' }
+      }));
+      fs.writeFileSync(path.join(toolsDir, 'u2.json'), JSON.stringify({
+        token: { refresh_token: '1//tools-ref-2', access_token: 'ya29.tools-2' }
       }));
 
-      const mgr = createAccountsManager({ stateDir: path.join(dir, 'state'), homeDir: dir });
+      const stateDir = path.join(dir, 'state');
+      const mgr = createAccountsManager({ stateDir, homeDir: dir });
       const preview = mgr.listAntigravityToolsAccounts();
       assert.equal(preview.available, true);
-      assert.equal(preview.count, 1);
-      const imp = mgr.importFromAntigravityTools();
-      assert.equal(imp.ok, true);
-      assert.equal(imp.importedCount, 1);
-      assert.equal(mgr.getOverviewState().accounts[0].email, 'tools@example.com');
+      assert.equal(preview.count, 2);
+
+      const imp1 = mgr.importFromAntigravityTools();
+      assert.equal(imp1.ok, true);
+      assert.equal(imp1.importedCount, 2);
+      assert.equal(mgr.getOverviewState().accounts.length, 2);
+
+      // Remove one account -> deletion tombstone prevents passive resurrection
+      const rm = mgr.removeAccount('tools2@example.com');
+      assert.equal(rm.ok, true);
+      assert.equal(mgr.getOverviewState().accounts.length, 1);
+      assert.equal(
+        mgr.syncActiveHostQuotaSnapshot({ snapshot: { pools: [] }, fetchedAtMs: Date.now() }, 'tools2@example.com'),
+        null
+      );
+      assert.equal(mgr.getOverviewState().accounts.length, 1);
+
+      // Explicit UI 「导入 Tools」 action (no emails filter) must clear tombstone and restore the removed account
+      const imp2 = await dispatchAccountsAction(mgr, { action: 'import_tools' });
+      assert.equal(imp2.ok, true);
+      assert.equal(imp2.importedCount, 2);
+      assert.equal(imp2.overview.accounts.length, 2);
+      assert.deepEqual(
+        imp2.overview.accounts.map(a => a.email).sort(),
+        ['tools1@example.com', 'tools2@example.com']
+      );
+
+      // Verify restored account persists across fresh manager reload
+      const mgrReload = createAccountsManager({ stateDir, homeDir: dir });
+      assert.equal(mgrReload.getOverviewState().accounts.length, 2);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

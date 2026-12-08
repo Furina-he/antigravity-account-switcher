@@ -4010,9 +4010,9 @@ function createAccountsManager(options = {}) {
           const email = normalizeEmail(meta?.email || '');
           if (!email || seenEmails.has(email)) continue;
           if (filterSet && !filterSet.has(email)) continue;
-          if (!filterSet && isAccountDeleted(store, email)) continue;
           seenEmails.add(email);
-          if (filterSet) clearAccountDeletionTombstone(store, email);
+          // 显式触发「导入 Tools」属于用户主动重新导入，必须清除此前手动移除留下的墓碑
+          clearAccountDeletionTombstone(store, email);
 
           const { detail, decryptError } = readExternalAccountDetail(r.dir, meta.id);
           if (decryptError) {
