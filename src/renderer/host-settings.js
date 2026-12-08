@@ -482,10 +482,14 @@ function createHostSettingsController(deps = {}) {
       showAccountsLocalToast(acRoot, tu('refreshAllEmpty'), 'info');
       return { ok: false, empty: true, total: 0, okCount: 0, failCount: 0 };
     }
-    const ordered = [
-      ...allAccounts.filter((a) => Boolean(a.isActive)),
-      ...allAccounts.filter((a) => !a.isActive)
-    ];
+    const allowDirectBackup = Boolean(snap?.directBackupAccountQuotaQueryEnabled);
+    const activeOnlyList = allAccounts.filter((a) => Boolean(a.isActive));
+    const ordered = allowDirectBackup
+      ? [
+          ...activeOnlyList,
+          ...allAccounts.filter((a) => !a.isActive)
+        ]
+      : (activeOnlyList.length > 0 ? activeOnlyList : allAccounts.slice(0, 1));
 
     const mySeq = ++refreshAllState.seq;
     refreshAllState.running = true;

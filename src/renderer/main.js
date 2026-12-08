@@ -338,6 +338,18 @@ const api = {
     }
     return { ok: true, supported: false };
   },
+  async getMaintenanceStatus(opts) {
+    if (typeof window?.contextMeterAPI?.getMaintenanceStatus === 'function') {
+      return window.contextMeterAPI.getMaintenanceStatus(opts || {});
+    }
+    return callLiveBridge('/maintenance-status', opts || {});
+  },
+  async maintenanceAction(payload) {
+    if (typeof window?.contextMeterAPI?.maintenanceAction === 'function') {
+      return window.contextMeterAPI.maintenanceAction(payload || {});
+    }
+    return callLiveBridge('/maintenance-action', payload || {});
+  },
   openExternal(url) {
     const clean = String(url || '').trim();
     if (!clean) return;
@@ -387,11 +399,45 @@ const modulesState = {
   saving: false
 };
 
+const maintenanceState = {
+  busy: false,
+  currentVersion: METER_RENDERER_VERSION,
+  localUpdateAvailable: false,
+  remoteUpdateAvailable: false,
+  updateAvailable: false,
+  installedCommitSha: null,
+  remote: null,
+  statusText: '',
+  lastMaintenance: null
+};
+
 const refreshingAccountEmails = new Set();
 let accountSwitchRestartTriggered = false;
 let pendingDirectPersistPromise = null;
 let nsHostToastText = '';
 let nsHostToastTimer = null;
+let feedbackAutoClearTimer = null;
+
+function setAccountFeedback(text, tone = 'idle', autoDismissMs = 5500) {
+  if (feedbackAutoClearTimer) {
+    clearTimeout(feedbackAutoClearTimer);
+    feedbackAutoClearTimer = null;
+  }
+  const clean = String(text || '').trim();
+  accountsUiState.feedback = clean;
+  accountsUiState.feedbackTone = clean ? tone : 'idle';
+  if (clean && Number(autoDismissMs) > 0) {
+    feedbackAutoClearTimer = setTimeout(() => {
+      feedbackAutoClearTimer = null;
+      if (accountsUiState.feedback === clean) {
+        accountsUiState.feedback = '';
+        accountsUiState.feedbackTone = 'idle';
+        renderAllUi();
+      }
+    }, Number(autoDismissMs));
+  }
+  renderAllUi();
+}
 
 function showNativeSettingsToast(msg) {
   const clean = String(msg || '').trim();
@@ -473,15 +519,11 @@ async function refreshAccountsOverview({ silent = false } = {}) {
       return ov;
     }
     if (!silent && ov?.error) {
-      accountsUiState.feedback = translateBackendText(ov.error);
-      accountsUiState.feedbackTone = 'error';
-      renderAllUi();
+      setAccountFeedback(translateBackendText(ov.error), 'error');
     }
   } catch (e) {
     if (!silent) {
-      accountsUiState.feedback = translateBackendText(e?.message || t('accounts.actionFail'));
-      accountsUiState.feedbackTone = 'error';
-      renderAllUi();
+      setAccountFeedback(translateBackendText(e?.message || t('accounts.actionFail')), 'error');
     }
   }
   return accountsUiState.overview;
@@ -778,8 +820,7 @@ async function triggerSmoothAccountSwitch(targetEmail) {
   }
 
   const errMsg = translateBackendText(out?.error || out?.message || t('accounts.actionFail'));
-  accountsUiState.feedback = errMsg;
-  accountsUiState.feedbackTone = 'error';
+  setAccountFeedback(errMsg, 'error');
   accountSwitchOverlayCtrl?.show?.({
     phase: 'error',
     email: cleanEmail,
@@ -852,11 +893,9 @@ async function refreshAccountQuotaWithMotion(emailArg, opts = {}) {
   } finally {
     if (normEmail) refreshingAccountEmails.delete(normEmail);
     if (ok) {
-      accountsUiState.feedback = feedbackMsg || t('accountsPage.refreshDone');
-      accountsUiState.feedbackTone = 'success';
+      setAccountFeedback(feedbackMsg || t('accountsPage.refreshDone'), 'success', 4000);
     } else if (errorMsg) {
-      accountsUiState.feedback = errorMsg;
-      accountsUiState.feedbackTone = 'error';
+      setAccountFeedback(errorMsg, 'error', 6000);
     }
     if (resolvedEmail && hostSettingsCtrl?.completeAccountsRefreshMotion) {
       hostSettingsCtrl.completeAccountsRefreshMotion(resolvedEmail, {
@@ -877,16 +916,14 @@ async function removeAccountDirect(targetEmail) {
   if (!targetEmail || accountsUiState.busy) return { ok: false, busy: Boolean(accountsUiState.busy) };
   const out = await performAccountAction('remove', { email: targetEmail });
   if (out && out.ok) {
-    accountsUiState.feedback = t('accounts.removeSuccess', { email: targetEmail });
-    accountsUiState.feedbackTone = 'success';
+    const okText = t('accounts.removeSuccess', { email: targetEmail });
+    setAccountFeedback(okText, 'success', 4000);
     renderAllUi(true);
-    showNativeSettingsToast(accountsUiState.feedback);
+    showNativeSettingsToast(okText);
     return out;
   }
   const errDetail = translateBackendText(out?.error || t('accounts.actionFail'));
-  accountsUiState.feedback = errDetail;
-  accountsUiState.feedbackTone = 'error';
-  renderAllUi();
+  setAccountFeedback(errDetail, 'error', 6000);
   showNativeSettingsToast(errDetail);
   return out || { ok: false, error: errDetail };
 }
@@ -903,10 +940,10 @@ function openTopLayerDirectApiModal({ mode = 'direct_confirm', onConfirm = null,
     backdrop.setAttribute('data-ag-no-drag-surface', 'true');
     backdrop.style.cssText = 'position:fixed;inset:0;z-index:2147483640;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,0.52);-webkit-app-region:no-drag;app-region:no-drag;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;';
     const card = document.createElement('div');
-    const cardBg = isLight ? 'var(--background,#ffffff)' : 'var(--background,#18181b)';
-    const cardFg = isLight ? 'var(--foreground,#18181b)' : 'var(--foreground,#f4f4f6)';
+    const cardBg = isLight ? '#ffffff' : '#1e1e22';
+    const cardFg = isLight ? '#141416' : '#f4f4f6';
     const cardBd = isLight ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.14)';
-    card.style.cssText = `width:min(460px,100%);border-radius:12px;border:1px solid ${cardBd};background:${cardBg};color:${cardFg};padding:18px 20px;box-shadow:0 18px 48px rgba(0,0,0,0.42);display:flex;flex-direction:column;gap:12px;-webkit-app-region:no-drag;`;
+    card.style.cssText = `width:min(460px,100%);border-radius:14px;border:1px solid ${cardBd};background:${cardBg};color:${cardFg};padding:20px;box-shadow:0 20px 48px rgba(0,0,0,${isLight ? '0.18' : '0.48'});display:flex;flex-direction:column;gap:12px;-webkit-app-region:no-drag;`;
     const titleEl = document.createElement('h3');
     titleEl.style.cssText = 'margin:0;font-size:14px;font-weight:600;line-height:1.45;';
     const bodyEl = document.createElement('p');
@@ -1075,6 +1112,157 @@ async function triggerOAuthAddAccount(opts = {}) {
 // =========================================================================
 // 客户端汉化 & 免 TUN 代理操作
 // =========================================================================
+async function refreshMaintenanceStatus({ checkRemote = false } = {}) {
+  try {
+    const res = await api.getMaintenanceStatus({ checkRemote: Boolean(checkRemote) });
+    if (res?.ok) {
+      maintenanceState.currentVersion = res.currentVersion || METER_RENDERER_VERSION;
+      maintenanceState.localUpdateAvailable = Boolean(res.localUpdateAvailable);
+      maintenanceState.remoteUpdateAvailable = Boolean(res.remoteUpdateAvailable);
+      maintenanceState.updateAvailable = Boolean(res.updateAvailable);
+      maintenanceState.installedCommitSha = res.installedCommitSha || null;
+      maintenanceState.remote = res.remote || null;
+      maintenanceState.lastMaintenance = res.lastMaintenance || null;
+      if (res.localUpdateAvailable) {
+        maintenanceState.statusText = currentPanelLanguage === 'en'
+          ? 'Local source has newer changes — click to update & relaunch automatically.'
+          : '检测到本地源码有新改动，点击「应用本地更新并重启」即可自动更新并重启客户端。';
+      } else if (res.remoteUpdateAvailable && res.remote?.shortSha) {
+        const msg = res.remote.message ? ` · ${res.remote.message}` : '';
+        maintenanceState.statusText = currentPanelLanguage === 'en'
+          ? `New GitHub commit ${res.remote.shortSha}${msg}`
+          : `发现 GitHub 最新提交 ${res.remote.shortSha}${msg}`;
+      } else if (checkRemote && res.remoteError) {
+        maintenanceState.statusText = currentPanelLanguage === 'en'
+          ? `Check failed: ${res.remoteError}`
+          : `检查更新失败：${res.remoteError}`;
+      } else if (checkRemote && res.remote?.shortSha) {
+        maintenanceState.statusText = currentPanelLanguage === 'en'
+          ? `Up to date (${res.remote.shortSha})`
+          : `当前已是最新版本 (${res.remote.shortSha})`;
+      } else if (res.lastMaintenance && !res.lastMaintenance.pending && res.lastMaintenance.message) {
+        maintenanceState.statusText = res.lastMaintenance.message;
+      }
+      renderAllUi();
+    }
+    return res;
+  } catch (e) {
+    if (checkRemote) {
+      maintenanceState.statusText = translateBackendText(e?.message || '检查更新失败');
+      renderAllUi();
+    }
+    return null;
+  }
+}
+
+async function handleCheckUpdate() {
+  if (maintenanceState.busy) return;
+  maintenanceState.busy = true;
+  maintenanceState.statusText = currentPanelLanguage === 'en' ? 'Checking GitHub updates...' : '正在检查本地与 GitHub 更新…';
+  renderAllUi();
+  try {
+    const res = await refreshMaintenanceStatus({ checkRemote: true });
+    if (res?.remoteError) {
+      showNativeSettingsToast(maintenanceState.statusText);
+    } else if (res?.updateAvailable) {
+      showNativeSettingsToast(maintenanceState.statusText);
+    } else if (res?.ok) {
+      showNativeSettingsToast(maintenanceState.statusText || (currentPanelLanguage === 'en' ? 'Up to date' : '当前已是最新版本'));
+    }
+  } finally {
+    maintenanceState.busy = false;
+    renderAllUi();
+  }
+}
+
+async function handleApplyUpdate() {
+  if (maintenanceState.busy) return;
+  maintenanceState.busy = true;
+  const act = maintenanceState.localUpdateAvailable ? 'update_local' : 'update_auto';
+  maintenanceState.statusText = maintenanceState.localUpdateAvailable
+    ? (currentPanelLanguage === 'en' ? 'Applying local update...' : '正在准备本地更新并安排自动重启…')
+    : (currentPanelLanguage === 'en' ? 'Downloading latest update from GitHub...' : '正在从 GitHub 下载最新更新…');
+  renderAllUi();
+  accountSwitchOverlayCtrl?.show?.({
+    phase: 'switching',
+    title: t('accountsPage.updateTitle'),
+    detail: maintenanceState.statusText
+  });
+  try {
+    const res = await api.maintenanceAction({ action: act });
+    if (res?.ok) {
+      const msg = translateBackendText(res.message || '已安排自动更新，客户端即将关闭并重启');
+      maintenanceState.statusText = msg;
+      accountSwitchOverlayCtrl?.show?.({
+        phase: 'restarting',
+        title: t('accountsPage.updateTitle'),
+        detail: msg
+      });
+      showNativeSettingsToast(msg);
+    } else {
+      const errMsg = translateBackendText(res?.error || '一键更新失败');
+      maintenanceState.statusText = errMsg;
+      accountSwitchOverlayCtrl?.show?.({
+        phase: 'error',
+        title: t('accountsPage.updateTitle'),
+        detail: errMsg,
+        canCancel: true,
+        onCancel: () => accountSwitchOverlayCtrl?.hide?.(),
+        autoDismissMs: 5000
+      });
+      showNativeSettingsToast(errMsg);
+    }
+  } catch (e) {
+    const errMsg = translateBackendText(e?.message || '一键更新失败');
+    maintenanceState.statusText = errMsg;
+    accountSwitchOverlayCtrl?.hide?.();
+    showNativeSettingsToast(errMsg);
+  } finally {
+    maintenanceState.busy = false;
+    renderAllUi();
+  }
+}
+
+async function handleUninstallPlugin() {
+  if (maintenanceState.busy) return;
+  maintenanceState.busy = true;
+  maintenanceState.statusText = currentPanelLanguage === 'en' ? 'Scheduling clean uninstall...' : '正在安排卸载还原并重启原版 Antigravity…';
+  renderAllUi();
+  accountSwitchOverlayCtrl?.show?.({
+    phase: 'restarting',
+    title: t('accountsPage.uninstallTitle'),
+    detail: maintenanceState.statusText
+  });
+  try {
+    const res = await api.maintenanceAction({ action: 'uninstall' });
+    if (res?.ok) {
+      const msg = translateBackendText(res.message || '已安排卸载还原，Antigravity 即将重启');
+      maintenanceState.statusText = msg;
+      showNativeSettingsToast(msg);
+    } else {
+      const errMsg = translateBackendText(res?.error || '一键卸载失败');
+      maintenanceState.statusText = errMsg;
+      accountSwitchOverlayCtrl?.show?.({
+        phase: 'error',
+        title: t('accountsPage.uninstallTitle'),
+        detail: errMsg,
+        canCancel: true,
+        onCancel: () => accountSwitchOverlayCtrl?.hide?.(),
+        autoDismissMs: 5000
+      });
+      showNativeSettingsToast(errMsg);
+    }
+  } catch (e) {
+    const errMsg = translateBackendText(e?.message || '一键卸载失败');
+    maintenanceState.statusText = errMsg;
+    accountSwitchOverlayCtrl?.hide?.();
+    showNativeSettingsToast(errMsg);
+  } finally {
+    maintenanceState.busy = false;
+    renderAllUi();
+  }
+}
+
 async function handleToggleChinese(nextEnable) {
   modulesState.saving = true;
   renderAllUi();
@@ -1181,6 +1369,23 @@ function buildHostAccountsPageSnapshot() {
     toolsCount,
     feedbackText: accountsUiState.feedback || '',
     feedbackTone: accountsUiState.feedbackTone || 'idle',
+    maintenance: {
+      busy: maintenanceState.busy,
+      currentVersion: maintenanceState.currentVersion,
+      localUpdateAvailable: maintenanceState.localUpdateAvailable,
+      remoteUpdateAvailable: maintenanceState.remoteUpdateAvailable,
+      updateAvailable: maintenanceState.updateAvailable,
+      badgeText: maintenanceState.localUpdateAvailable
+        ? (currentPanelLanguage === 'en' ? 'Local update' : '本地有更新')
+        : (maintenanceState.remoteUpdateAvailable && maintenanceState.remote?.shortSha
+          ? `${maintenanceState.remote.shortSha}`
+          : `v${maintenanceState.currentVersion}${maintenanceState.installedCommitSha ? ` · ${maintenanceState.installedCommitSha.slice(0, 7)}` : ''}`),
+      summaryUpdateBadge: currentPanelLanguage === 'en' ? 'Update available' : '有更新',
+      statusText: maintenanceState.statusText || t('accountsPage.updateDesc'),
+      applyBtnLabel: maintenanceState.localUpdateAvailable
+        ? t('accountsPage.updateApplyLocalBtn')
+        : t('accountsPage.updateApplyBtn')
+    },
     clientPrefs: {
       chineseEnabled: modulesState.chineseEnabled,
       chineseNeedsRestart: modulesState.chineseNeedsRestart,
@@ -1263,15 +1468,24 @@ hostSettingsCtrl = createHostSettingsController({
     rendererVersion: METER_RENDERER_VERSION
   }),
   getAccountsPageSnapshot: () => buildHostAccountsPageSnapshot(),
-  refreshSingleAccountForAll: (email, opts) => refreshAccountQuotaWithMotion(email, { ...(opts || {}), suppressToast: true }),
+  refreshSingleAccountForAll: (accOrEmail, opts) => {
+    const email = typeof accOrEmail === 'string' ? accOrEmail : String(accOrEmail?.email || '').trim();
+    const isActive = typeof accOrEmail === 'object' && accOrEmail ? Boolean(accOrEmail.isActive) : Boolean(opts?.isActive);
+    const hasRefreshToken = typeof accOrEmail === 'object' && accOrEmail ? accOrEmail.hasRefreshToken : opts?.hasRefreshToken;
+    return refreshAccountQuotaWithMotion(email, { ...(opts || {}), isActive, hasRefreshToken, suppressToast: true });
+  },
   refreshAllThrottleMs: 260,
   onHostModalVisibilityChange: (isOpen) => {
-    if (isOpen) {
-      syncHostSettingsThemeAttrs();
-      void refreshAccountsOverview({ silent: true });
-      void refreshModulesStatus();
-      void previewAntigravityTools();
+    if (!isOpen) {
+      setAccountFeedback('', 'idle', 0);
+      return;
     }
+    syncHostSettingsThemeAttrs();
+    setAccountFeedback('', 'idle', 0);
+    void refreshAccountsOverview({ silent: true });
+    void refreshModulesStatus();
+    void refreshMaintenanceStatus({ checkRemote: false });
+    void previewAntigravityTools();
   },
   onNativeSettingChange: (key, value, meta) => {
     if (key === 'directBackupAccountQuotaQueryEnabled') {
@@ -1290,7 +1504,11 @@ hostSettingsCtrl = createHostSettingsController({
     }
   },
   onAccountsPageAction: (actionName, payload) => {
-    if (actionName === 'toggleHideEmail') {
+    if (actionName === 'dismissFeedback') {
+      setAccountFeedback('', 'idle', 0);
+    } else if (actionName === 'dismissAccountError' && payload?.email) {
+      void performAccountAction('dismiss_error', { email: payload.email });
+    } else if (actionName === 'toggleHideEmail') {
       toggleHideAccountEmail();
     } else if (actionName === 'refreshCurrent') {
       void refreshAccountQuotaWithMotion(null, { isActive: true });
@@ -1341,6 +1559,12 @@ hostSettingsCtrl = createHostSettingsController({
       void handleTestProxy(payload?.proxyUrl);
     } else if (actionName === 'applyProxy') {
       void handleToggleOrSaveProxy(modulesState.proxyEnabled || true, payload?.proxyUrl);
+    } else if (actionName === 'checkUpdate') {
+      void handleCheckUpdate();
+    } else if (actionName === 'applyUpdate') {
+      void handleApplyUpdate();
+    } else if (actionName === 'uninstallPlugin') {
+      void handleUninstallPlugin();
     } else if (actionName === 'restartHost') {
       void api.restartHost().then((res) => {
         if (res && res.supported === false) {
@@ -1454,6 +1678,7 @@ function disposeAll() {
   if (disposed) return;
   disposed = true;
   if (nsHostToastTimer) { clearTimeout(nsHostToastTimer); nsHostToastTimer = null; }
+  if (feedbackAutoClearTimer) { clearTimeout(feedbackAutoClearTimer); feedbackAutoClearTimer = null; }
   try { themeObserver?.disconnect?.(); } catch { }
   themeObserver = null;
   try {

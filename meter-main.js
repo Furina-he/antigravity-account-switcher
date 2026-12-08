@@ -463,6 +463,81 @@ function isHostVersionAtLeast(minVer = '2.34.0') {
 
   targetIpc.handle('context-meter:restart-host', handleRestartHost);
 
+  targetIpc.handle('context-meter:maintenance-status', async (event, opts) => {
+    if (!isLocalMainFrameSender(event)) throw new Error('仅允许本机主聊天窗口');
+    try {
+      const { getMaintenanceStatus } = require('./meter-maintenance');
+      return await getMaintenanceStatus({
+        checkRemote: Boolean(opts?.checkRemote),
+        currentDir: __dirname
+      });
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  });
+
+  targetIpc.handle('context-meter:maintenance-action', async (event, payload) => {
+    if (!isLocalMainFrameSender(event)) throw new Error('仅允许本机主聊天窗口');
+    try {
+      const {
+        getMaintenanceStatus,
+        prepareUpdateSource,
+        scheduleDeferredMaintenance
+      } = require('./meter-maintenance');
+      const act = String(payload?.action || '').trim();
+      if (act === 'check') {
+        return await getMaintenanceStatus({ checkRemote: true, currentDir: __dirname });
+      }
+      if (act === 'update_local' || act === 'update_github' || act === 'update_auto') {
+        const mode = act === 'update_local' ? 'local' : (act === 'update_github' ? 'github' : 'auto');
+        const prep = await prepareUpdateSource({ mode, currentDir: __dirname });
+        if (!prep || !prep.ok) return prep || { ok: false, error: '准备更新源失败' };
+        const sched = scheduleDeferredMaintenance({
+          mode: 'update',
+          sourceDir: prep.sourceDir,
+          sourceKind: prep.sourceKind,
+          commitSha: prep.commitSha || null,
+          currentDir: __dirname,
+          hostPid: process.pid,
+          hostExe: (process.versions && process.versions.electron) ? process.execPath : null,
+          hostArgs: Array.isArray(process.argv) ? process.argv.slice(1) : []
+        });
+        if (!sched || !sched.ok) return sched || { ok: false, error: '启动后台更新进程失败' };
+        if (app && typeof app.quit === 'function' && payload?.noQuit !== true) {
+          setTimeout(() => { try { app.quit(); } catch {} }, 220);
+        }
+        return {
+          ...sched,
+          restarting: Boolean(app && typeof app.quit === 'function'),
+          message: prep.sourceKind === 'local'
+            ? '已准备本地更新，Antigravity 将自动关闭、更新并重启'
+            : `已下载最新更新${prep.commitShortSha ? ` (${prep.commitShortSha})` : ''}，Antigravity 将自动关闭、更新并重启`
+        };
+      }
+      if (act === 'uninstall') {
+        const sched = scheduleDeferredMaintenance({
+          mode: 'uninstall',
+          currentDir: __dirname,
+          hostPid: process.pid,
+          hostExe: (process.versions && process.versions.electron) ? process.execPath : null,
+          hostArgs: Array.isArray(process.argv) ? process.argv.slice(1) : []
+        });
+        if (!sched || !sched.ok) return sched || { ok: false, error: '启动后台卸载进程失败' };
+        if (app && typeof app.quit === 'function' && payload?.noQuit !== true) {
+          setTimeout(() => { try { app.quit(); } catch {} }, 220);
+        }
+        return {
+          ...sched,
+          restarting: Boolean(app && typeof app.quit === 'function'),
+          message: '已安排卸载还原，Antigravity 将自动关闭、恢复原版并重启'
+        };
+      }
+      return { ok: false, error: `未知维护操作: ${act}` };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  });
+
   if (typeof targetIpc.on === 'function') {
     targetIpc.on('context-meter:get-chinese-config-sync', (event) => {
       if (!isLocalMainFrameSender(event)) {

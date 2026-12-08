@@ -33,9 +33,10 @@ const { parseAndValidateProxyUrl, redactProxyUrl } = require('./meter-proxy');
 const { discoverDaemonHubOrigins, getSharedAccountsManager } = require('./meter-accounts');
 
 const CLI_VALUE_FLAGS = new Set(['--path', '--backup', '--port']);
-const CLI_BOOLEAN_FLAGS = new Set(['--force', '--previous', '--in-place', '--json']);
+const CLI_BOOLEAN_FLAGS = new Set(['--force', '--previous', '--in-place', '--json', '--local']);
 const CLI_KNOWN_COMMANDS = new Set([
   'install',
+  'update',
   'live',
   'restore',
   'uninstall',
@@ -58,6 +59,8 @@ function printUsage() {
 用法:
   node cli.js install [--path <app.asar>] [--backup <clean.asar>] [--force]
                                          持久化安装（含账号切换、可选汉化与免 TUN 代理）
+  node cli.js update [--local] [--path <app.asar>]
+                                         从 GitHub 拉取最新版（或加 --local 使用本地源码）并重新安装
   node cli.js live [--port <port>]       免改盘 CDP 热挂载到当前运行窗口
   node cli.js status [--port <port>]     查看磁盘安装状态与运行中窗口状态
   node cli.js check [--port <port>]      执行环境预检
@@ -391,6 +394,31 @@ async function main() {
       }
       if (bridgePrep.previousLiveInfo) await shutdownLiveHostGracefully(bridgePrep.previousLiveInfo);
       console.log(`✅ 已热挂载至 ${report.injectedCount}/${report.windowCount} 个 Antigravity 窗口`);
+      return;
+    }
+
+    case 'update': {
+      const { prepareUpdateSource } = require('./meter-maintenance');
+      const useLocal = args.includes('--local');
+      console.log(useLocal ? '📦 正在使用本地源码目录准备更新...' : '🌐 正在从 GitHub 拉取最新代码...');
+      const prep = await prepareUpdateSource({ mode: useLocal ? 'local' : 'github', currentDir: __dirname });
+      if (!prep || !prep.ok) throw new Error(prep?.error || '准备更新失败');
+      const { install: runTargetInstall } = require(path.join(prep.sourceDir, 'install.js'));
+      const res = await runTargetInstall({ path: customPath, force: isForce, ...cdpOptions });
+      if (prep.commitSha) {
+        try {
+          const instPath = path.join(getStateDir(), 'installation.json');
+          if (fs.existsSync(instPath)) {
+            const info = JSON.parse(fs.readFileSync(instPath, 'utf8'));
+            info.installedCommitSha = prep.commitSha;
+            info.installerDir = __dirname;
+            info.cliPath = path.join(__dirname, 'cli.js');
+            fs.writeFileSync(instPath, JSON.stringify(info, null, 2), 'utf8');
+          }
+        } catch {}
+      }
+      console.log(`✅ 一键更新完成 (${prep.sourceKind === 'github' && prep.commitShortSha ? `GitHub ${prep.commitShortSha}` : '本地源码'}): ${res.installed}`);
+      console.log('   - 请重新启动 Antigravity 客户端生效。');
       return;
     }
 

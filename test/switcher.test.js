@@ -48,6 +48,13 @@ const {
 const { install, RUNTIME_ADDITIONS, LEGACY_FILES_TO_REMOVE } = require('../install');
 const { restore } = require('../restore');
 const { registerMeterIpcHandlers } = require('../meter-main');
+const {
+  isAllowedDownloadUrl,
+  extractZipBufferToDir,
+  getMaintenanceStatus,
+  prepareStandaloneRestoreRunner,
+  scheduleDeferredMaintenance
+} = require('../meter-maintenance');
 const { parseCliArgs } = require('../cli');
 const { createLiveRequestHandler } = require('../live-host');
 
@@ -396,6 +403,15 @@ describe('meter-accounts CRUD, legacy migration, switch & rollback', () => {
       // Verify restored account persists across fresh manager reload
       const mgrReload = createAccountsManager({ stateDir, homeDir: dir });
       assert.equal(mgrReload.getOverviewState().accounts.length, 2);
+
+      // Verify dismiss_error clears stale lastQuotaError
+      const rawSt = mgrReload.loadStore();
+      rawSt.accounts['tools1@example.com'].lastQuotaError = 'HTTP 503';
+      mgrReload.saveStore(rawSt);
+      assert.equal(mgrReload.getOverviewState().accounts.find(a => a.email === 'tools1@example.com').lastQuotaError, 'HTTP 503');
+      const dismissed = await dispatchAccountsAction(mgrReload, { action: 'dismiss_error', email: 'tools1@example.com' });
+      assert.equal(dismissed.ok, true);
+      assert.equal(dismissed.overview.accounts.find(a => a.email === 'tools1@example.com').lastQuotaError, null);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -588,6 +604,8 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
       'context-meter:accounts-action',
       'context-meter:accounts-overview',
       'context-meter:get-quota',
+      'context-meter:maintenance-action',
+      'context-meter:maintenance-status',
       'context-meter:modules-status',
       'context-meter:open-external',
       'context-meter:restart-host',
@@ -640,6 +658,7 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
 
   it('CLI parses kept commands and rejects removed context-viewer commands', () => {
     assert.equal(parseCliArgs(['install']).cmd, 'install');
+    assert.equal(parseCliArgs(['update', '--local']).cmd, 'update');
     assert.equal(parseCliArgs(['restore', '--in-place']).cmd, 'restore');
     assert.equal(parseCliArgs(['accounts', '--json']).cmd, 'accounts');
     assert.equal(parseCliArgs(['proxy:set', 'http://127.0.0.1:7897']).posArg, 'http://127.0.0.1:7897');
@@ -1056,8 +1075,15 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
     const acRoot = api.hostSettingsCtrl.getAccountsPageRoot();
     assert.ok(acRoot.getElementById('ag-ac-root'));
     assert.ok(acRoot.getElementById('ag-ac-hero-card'));
+    assert.ok(acRoot.getElementById('ag-ac-feedback-close'), 'top feedback bar must have dismiss button');
     assert.ok(acRoot.getElementById('ag-ac-row-directBackupAccountQuotaQueryEnabled'));
-    assert.ok(acRoot.getElementById('ag-ac-sec-prefs'), 'collapsed chinese/proxy prefs section must exist');
+    assert.ok(acRoot.getElementById('ag-ac-sec-prefs'), 'collapsed maintenance/chinese/proxy prefs section must exist');
+    assert.ok(acRoot.getElementById('ag-ac-btn-check-update'), 'one-click check update button must exist');
+    assert.ok(acRoot.getElementById('ag-ac-btn-apply-update'), 'one-click apply update button must exist');
+    assert.ok(acRoot.getElementById('ag-ac-btn-uninstall-plugin'), 'one-click uninstall button must exist');
+    assert.ok(acRoot.getElementById('ag-ac-uninstall-confirm'), 'uninstall confirm modal must exist');
+    const modalCardRule = bundle.match(/\.ag-ac-modal-card\s*\{[^}]*\}/);
+    assert.ok(modalCardRule && modalCardRule[0].includes('background: var(--ag-ns-dd-menu-bg'), 'modal card must use opaque --ag-ns-dd-menu-bg surface');
     assert.equal(acRoot.getElementById('ag-ac-row-perTurnQuotaStatsEnabled'), null, 'per-turn quota stats must be removed');
     assert.equal(acRoot.getElementById('ag-ns-sec-accounts'), null, 'auto-switch rules accordion must be removed');
     assert.equal(acRoot.getElementById('ag-ac-sec-compare'), null, 'quota comparison ledger must be removed');
@@ -1072,5 +1098,103 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
     assert.equal(settingsBtn.hidden, false);
     assert.equal(settingsBtn.getAttribute('data-ag-orig-settings-hidden'), null);
     assert.equal(win.__agAccountSwitcher, undefined);
+  });
+
+  it('meter-maintenance validates download hosts, extracts ZIP safely, and schedules update/uninstall workers', async () => {
+    assert.equal(isAllowedDownloadUrl('https://codeload.github.com/Furina-he/antigravity-account-switcher/zip/refs/heads/main'), true);
+    assert.equal(isAllowedDownloadUrl('https://api.github.com/repos/Furina-he/antigravity-account-switcher/commits/main'), true);
+    assert.equal(isAllowedDownloadUrl('http://codeload.github.com/foo'), false);
+    assert.equal(isAllowedDownloadUrl('https://evil.example/payload.zip'), false);
+
+    // Build minimal valid STORE ZIP buffer to test pure-Node ZIP extraction & zip-slip rejection
+    function makeStoreZip(entries) {
+      const localParts = [];
+      const cdParts = [];
+      let offset = 0;
+      for (const { name, content } of entries) {
+        const nameBuf = Buffer.from(name, 'utf8');
+        const dataBuf = Buffer.from(content, 'utf8');
+        const lh = Buffer.alloc(30);
+        lh.writeUInt32LE(0x04034b50, 0);
+        lh.writeUInt16LE(20, 4);
+        lh.writeUInt16LE(0, 8); // STORE
+        lh.writeUInt32LE(dataBuf.length, 18);
+        lh.writeUInt32LE(dataBuf.length, 22);
+        lh.writeUInt16LE(nameBuf.length, 26);
+        localParts.push(lh, nameBuf, dataBuf);
+
+        const cd = Buffer.alloc(46);
+        cd.writeUInt32LE(0x02014b50, 0);
+        cd.writeUInt16LE(20, 4);
+        cd.writeUInt16LE(20, 6);
+        cd.writeUInt16LE(0, 10);
+        cd.writeUInt32LE(dataBuf.length, 20);
+        cd.writeUInt32LE(dataBuf.length, 24);
+        cd.writeUInt16LE(nameBuf.length, 28);
+        cd.writeUInt32LE(offset, 42);
+        cdParts.push(cd, nameBuf);
+        offset += lh.length + nameBuf.length + dataBuf.length;
+      }
+      const cdBuf = Buffer.concat(cdParts);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(entries.length, 8);
+      eocd.writeUInt16LE(entries.length, 10);
+      eocd.writeUInt32LE(cdBuf.length, 12);
+      eocd.writeUInt32LE(offset, 16);
+      return Buffer.concat([...localParts, cdBuf, eocd]);
+    }
+
+    const dir = makeTempDir();
+    try {
+      const outDir = path.join(dir, 'unzipped');
+      const okZip = makeStoreZip([
+        { name: 'repo-main/hello.txt', content: 'world' },
+        { name: 'repo-main/sub/nested.js', content: 'module.exports = 1;' }
+      ]);
+      const ex = extractZipBufferToDir(okZip, outDir);
+      assert.equal(ex.ok, true);
+      assert.equal(ex.extractedCount, 2);
+      assert.equal(fs.readFileSync(path.join(outDir, 'hello.txt'), 'utf8'), 'world');
+      assert.equal(fs.readFileSync(path.join(outDir, 'sub', 'nested.js'), 'utf8'), 'module.exports = 1;');
+
+      const slipZip = makeStoreZip([{ name: 'repo-main/../../escape.txt', content: 'bad' }]);
+      assert.throws(() => extractZipBufferToDir(slipZip, path.join(dir, 'slip')), /不安全路径/);
+
+      // Standalone restore runner & dry-run deferred worker scheduling
+      const stateDir = path.join(dir, 'state');
+      const fakeAsar = path.join(dir, 'app.asar');
+      fs.writeFileSync(fakeAsar, 'stub');
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(path.join(stateDir, 'installation.json'), JSON.stringify({
+        installerDir: rootDir,
+        installed: fakeAsar,
+        meterVersion: '1.0.0'
+      }));
+
+      const st = await getMaintenanceStatus({ stateDir, currentDir: rootDir, asarPath: fakeAsar, checkRemote: false });
+      assert.equal(st.ok, true);
+      assert.equal(st.localValid, true);
+      assert.equal(st.localUpdateAvailable, false);
+
+      const runner = prepareStandaloneRestoreRunner(stateDir, rootDir);
+      assert.equal(runner.ok, true);
+      assert.equal(fs.existsSync(path.join(runner.runnerDir, 'restore.js')), true);
+
+      const schedUninst = scheduleDeferredMaintenance({
+        mode: 'uninstall',
+        stateDir,
+        currentDir: rootDir,
+        asarPath: fakeAsar,
+        dryRun: true
+      });
+      assert.equal(schedUninst.ok, true);
+      assert.equal(fs.existsSync(schedUninst.workerScript), true);
+      const workerCode = fs.readFileSync(schedUninst.workerScript, 'utf8');
+      assert.equal(validateSyntax(workerCode, 'pending-maintenance.js'), true);
+      assert.equal(workerCode.includes("CFG.mode === 'uninstall'"), true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

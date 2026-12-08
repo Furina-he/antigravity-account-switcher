@@ -56,13 +56,14 @@ const RUNTIME_ADDITIONS = [
   'local-api.js',
   'meter-core.js',
   'meter-accounts.js',
+  'meter-maintenance.js',
+  'restore.js',
   'meter-main.js',
   'meter-renderer.js'
 ];
 
 const LEGACY_FILES_TO_REMOVE = [
   'install.js',
-  'restore.js',
   'autostart.js',
   'host-guard.js',
   'host-recovery.js',

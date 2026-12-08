@@ -12,7 +12,8 @@
 2. **原生设置页 →「账号与额度」同级独立栏**（`#ag-cm-host-settings-accounts-nav` / `#ag-cm-host-accounts-page`）
    - 仅注入**「账号与额度」**这一个标签页，自动对齐宿主设置左栏原生字体、字重与配色；剔除其余 3 个额外设置页（`Context Meter`、`压缩进度`、`输入框流光`）。
    - 支持页首当前账号身份卡、搜索、套餐筛选胶囊、隐藏邮箱、列表/卡片视图切换、分页、**2 列紧凑 5H/7D 多池配额条**（含 `Gemini 4 Neon / Hydrogen / Flash`、`Claude / 3P`、`Argon`、`Carbon` 与退零再充能刷新动效）、单账号/全部刷新（可取消）、智能切高余量、真实平滑切号浮层、OAuth 登录添加（含直连 Google 接口风险二次确认开关，默认关闭）、导入当前账号、导入 `~/.antigravity_tools/accounts.json`、停用核验与二次确认移除。
-   - 页尾提供**默认折叠**的「客户端汉化与本地代理」面板，用于管理以下两个可选模块：
+   - 页尾提供**默认折叠**的「插件更新、汉化、代理与卸载」面板，集中管理维护与可选模块：
+     - **一键更新与一键卸载**（`meter-maintenance.js`）：支持自动检测本地源码变动或走代理从 GitHub 拉取最新版，后台独立 Node 进程等待客户端释放 `app.asar` 锁后自动安装/无损还原并重新拉起 Antigravity（不主动后台静默联网检查，卸载保留本地账号数据）。
      - **客户端简体中文汉化**（`i18n/zh-CN.json` 6,358 条精确词条，`i18n/i18n-runtime.js` 纯文案翻译，不改写 `Antigravity` 品牌名，不劫持 `document.title`）。
      - **免 TUN 本地代理**（HTTP / SOCKS5 代理注入与连通性测试，受 `modules.json` 门控）。
 
@@ -51,6 +52,7 @@ node cli.js status
 其他常用命令：
 
 ```sh
+node cli.js update                       # 从 GitHub 拉取最新版并重新安装（加 --local 使用本地源码）
 node cli.js live                         # 向开启 CDP 的运行中窗口热注入（不改动 app.asar）
 node cli.js restore                      # 从备份精确还原 app.asar
 node cli.js restore --in-place           # 原位精准剥离补丁（同时清理 0.8.x / 0.9.x 遗留文件）

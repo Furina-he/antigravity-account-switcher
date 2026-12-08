@@ -1644,9 +1644,9 @@ const PANEL_I18N = {
     "en": "Release Notes"
   },
   "accountsPage.secClientPrefs": {
-    "zh-CN": "客户端汉化与本地代理",
-    "zh-TW": "用戶端漢化與本機代理",
-    "en": "Client Localization & Local Proxy"
+    "zh-CN": "插件更新、汉化、代理与卸载",
+    "zh-TW": "外掛更新、漢化、代理與卸載",
+    "en": "Updates, Localization, Proxy & Uninstall"
   },
   "accountsPage.chineseTitle": {
     "zh-CN": "客户端简体中文汉化",
@@ -1707,6 +1707,61 @@ const PANEL_I18N = {
     "zh-CN": "待重启",
     "zh-TW": "待重啟",
     "en": "Restart pending"
+  },
+  "accountsPage.updateTitle": {
+    "zh-CN": "插件一键更新",
+    "zh-TW": "外掛一鍵更新",
+    "en": "One-Click Plugin Update"
+  },
+  "accountsPage.updateDesc": {
+    "zh-CN": "自动关闭客户端、写入最新版本并重启，无需手动退出或重跑 install.bat",
+    "zh-TW": "自動關閉用戶端、寫入最新版本並重啟，無需手動退出或重跑 install.bat",
+    "en": "Closes Antigravity, applies the latest version to app.asar, and relaunches automatically"
+  },
+  "accountsPage.updateCheckBtn": {
+    "zh-CN": "检查更新",
+    "zh-TW": "檢查更新",
+    "en": "Check Updates"
+  },
+  "accountsPage.updateApplyBtn": {
+    "zh-CN": "一键更新并重启",
+    "zh-TW": "一鍵更新並重啟",
+    "en": "Update & Restart"
+  },
+  "accountsPage.updateApplyLocalBtn": {
+    "zh-CN": "应用本地更新并重启",
+    "zh-TW": "套用本機更新並重啟",
+    "en": "Apply Local Update"
+  },
+  "accountsPage.uninstallTitle": {
+    "zh-CN": "卸载并还原原版",
+    "zh-TW": "卸載並還原原版",
+    "en": "Uninstall & Restore Vanilla"
+  },
+  "accountsPage.uninstallDesc": {
+    "zh-CN": "从备份无损恢复原版 Antigravity 并自动重启；本地已保存的账号和配置不会删除",
+    "zh-TW": "從備份無損恢復原版 Antigravity 並自動重啟；本機已儲存的帳號和設定不會刪除",
+    "en": "Restores vanilla Antigravity from backup and relaunches; saved accounts and configs are preserved"
+  },
+  "accountsPage.uninstallBtn": {
+    "zh-CN": "一键卸载还原",
+    "zh-TW": "一鍵卸載還原",
+    "en": "Uninstall & Restore"
+  },
+  "accountsPage.uninstallConfirmTitle": {
+    "zh-CN": "确认卸载插件并还原原版 Antigravity？",
+    "zh-TW": "確認卸載外掛並還原原版 Antigravity？",
+    "en": "Uninstall plugin and restore vanilla Antigravity?"
+  },
+  "accountsPage.uninstallConfirmBody": {
+    "zh-CN": "将自动关闭当前 Antigravity，用备份无损还原 app.asar 并重新打开纯净原版客户端。本地保存的账号（accounts_v1.json）与配置文件会保留，不会删除。",
+    "zh-TW": "將自動關閉目前 Antigravity，用備份無損還原 app.asar 並重新開啟純淨原版用戶端。本機儲存的帳號（accounts_v1.json）與設定檔會保留，不會刪除。",
+    "en": "Antigravity will close, restore app.asar cleanly from backup, and relaunch vanilla Antigravity. Saved accounts (accounts_v1.json) and settings remain intact."
+  },
+  "accountsPage.uninstallConfirmOk": {
+    "zh-CN": "确认卸载并重启",
+    "zh-TW": "確認卸載並重啟",
+    "en": "Uninstall & Restart"
   }
 };
 

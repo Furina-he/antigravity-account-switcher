@@ -41,6 +41,7 @@ const ALL_PLUGIN_DIST_FILES = [
   'host-recovery.js',
   'live-i18n.js',
   'meter-main.js',
+  'meter-maintenance.js',
   'meter-core.js',
   'meter-renderer.js',
   'meter-autoguard.js',

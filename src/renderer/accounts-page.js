@@ -1509,14 +1509,51 @@ svg[hidden] {
 .ag-ac-modal-card {
   width: min(460px, 100%);
   border-radius: 14px;
-  border: 1px solid var(--ag-ns-border-card);
-  background: var(--ag-ns-bg-card);
+  border: 1px solid var(--ag-ns-dd-menu-border, var(--ag-ns-border-card));
+  background: var(--ag-ns-dd-menu-bg, #1e1e22);
   color: var(--ag-ns-text-primary);
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.42);
+  box-shadow: var(--ag-ns-dd-menu-shadow, 0 20px 48px rgba(0, 0, 0, 0.42));
   padding: 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+.ag-ac-feedback-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ag-ac-feedback-text {
+  flex: 1;
+  min-width: 0;
+}
+.ag-ac-dismiss-btn {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ag-ac-dismiss-btn:hover {
+  opacity: 1;
+  background: rgba(128, 128, 128, 0.16);
+}
+.ag-ac-pool-empty-banner.is-dismissible {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .ag-ac-modal-title {
   margin: 0;
@@ -2287,7 +2324,10 @@ svg[hidden] {
     </div>
   </header>
 
-  <div id="ag-ac-feedback" class="ag-ns-note-box" style="margin-bottom:12px" hidden></div>
+  <div id="ag-ac-feedback" class="ag-ns-note-box ag-ac-feedback-bar" style="margin-bottom:12px" hidden>
+    <span id="ag-ac-feedback-text" class="ag-ac-feedback-text"></span>
+    <button type="button" id="ag-ac-feedback-close" class="ag-ac-dismiss-btn" aria-label="关闭提示" title="关闭">×</button>
+  </div>
 
   <!-- 搜索、真实套餐筛选胶囊、高余量优先、隐藏邮箱与列表/卡片视图切换 -->
   <div class="ag-ac-toolbar">
@@ -2343,13 +2383,27 @@ svg[hidden] {
     </div>
   </div>
 
-  <!-- 页尾独立折叠区：客户端语言与免 TUN 本地代理（默认折叠，保持账号与额度页整洁） -->
+  <!-- 页尾独立折叠区：插件一键更新、客户端汉化、免 TUN 代理与一键卸载（默认折叠，保持账号与额度页整洁） -->
   <details id="ag-ac-sec-prefs" class="ag-ac-details-section" data-section-id="settings-prefs-card">
     <summary class="ag-ac-details-summary">
-      <span data-i18n="accountsPage.secClientPrefs">客户端汉化与本地代理</span>
+      <span data-i18n="accountsPage.secClientPrefs">插件更新、汉化、代理与卸载</span>
       <span id="ag-ac-prefs-badge" class="ag-ns-pill is-idle" hidden></span>
     </summary>
     <div class="ag-ac-details-body">
+      <div id="ag-ac-row-plugin-update" class="ag-ns-row">
+        <div class="ag-ns-row-text">
+          <div class="ag-ns-row-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span data-i18n="accountsPage.updateTitle">插件一键更新</span>
+            <span id="ag-ac-update-ver-pill" class="ag-ns-pill is-idle">v1.0.0</span>
+          </div>
+          <div id="ag-ac-update-desc" class="ag-ns-row-desc" data-i18n="accountsPage.updateDesc">自动关闭客户端、写入最新版本并重启，无需手动退出或重跑 install.bat</div>
+        </div>
+        <div class="ag-ns-control ag-ns-control-pair" style="gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+          <button type="button" id="ag-ac-btn-check-update" class="ag-ns-btn" data-ag-ac-pref-action="checkUpdate" data-i18n="accountsPage.updateCheckBtn">检查更新</button>
+          <button type="button" id="ag-ac-btn-apply-update" class="ag-ns-btn is-primary" data-ag-ac-pref-action="applyUpdate" data-i18n="accountsPage.updateApplyBtn">一键更新并重启</button>
+        </div>
+      </div>
+
       <div id="ag-ac-row-chinese" class="ag-ns-row is-switch-row" data-switch-row="chineseEnabled">
         <div class="ag-ns-row-text">
           <div id="ag-ac-title-chinese" class="ag-ns-row-title" data-i18n="accountsPage.chineseTitle">客户端简体中文汉化</div>
@@ -2397,8 +2451,32 @@ svg[hidden] {
           <button type="button" id="ag-ac-btn-restart-host" class="ag-ns-btn is-primary" data-ag-ac-pref-action="restartHost" data-i18n="accountsPage.restartNowBtn">立即重启</button>
         </div>
       </div>
+
+      <div id="ag-ac-row-plugin-uninstall" class="ag-ns-row">
+        <div class="ag-ns-row-text">
+          <div class="ag-ns-row-title" data-i18n="accountsPage.uninstallTitle">卸载并还原原版</div>
+          <div id="ag-ac-uninstall-desc" class="ag-ns-row-desc" data-i18n="accountsPage.uninstallDesc">从备份无损恢复原版 Antigravity 并自动重启；本地已保存的账号和配置不会删除</div>
+        </div>
+        <div class="ag-ns-control">
+          <button type="button" id="ag-ac-btn-uninstall-plugin" class="ag-ns-btn is-danger" data-ag-ac-pref-action="uninstallPrompt" data-i18n="accountsPage.uninstallBtn">一键卸载还原</button>
+        </div>
+      </div>
     </div>
   </details>
+
+  <!-- 一键卸载还原二次确认框 -->
+  <div id="ag-ac-uninstall-confirm" class="ag-ac-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ag-ac-uninstall-confirm-title" hidden>
+    <div class="ag-ac-modal-card">
+      <h3 id="ag-ac-uninstall-confirm-title" class="ag-ac-modal-title">
+        <span data-i18n="accountsPage.uninstallConfirmTitle">确认卸载插件并还原原版 Antigravity？</span>
+      </h3>
+      <p id="ag-ac-uninstall-confirm-body" class="ag-ac-modal-body" data-i18n="accountsPage.uninstallConfirmBody">将自动关闭当前 Antigravity，用备份无损还原 app.asar 并重新打开纯净原版客户端。本地保存的账号（accounts_v1.json）与配置文件会保留，不会删除。</p>
+      <div class="ag-ac-modal-actions">
+        <button type="button" id="ag-ac-uninstall-cancel" class="ag-ns-btn" data-i18n="accountsPage.cancelBtn">取消</button>
+        <button type="button" id="ag-ac-uninstall-ok" class="ag-ns-btn is-danger" data-i18n="accountsPage.uninstallConfirmOk">确认卸载并重启</button>
+      </div>
+    </div>
+  </div>
 
   <!-- 开启直接请求 Google 接口的二次风险确认框 -->
   <div id="ag-ac-direct-query-confirm" class="ag-ac-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ag-ac-dq-confirm-title" hidden>
@@ -3321,6 +3399,10 @@ svg[hidden] {
         var opBtn = target.closest('[data-ac-op]');
         if (!opBtn) return;
         var op = opBtn.getAttribute('data-ac-op');
+        if (op === 'dismissError') {
+          if (typeof cbs.onAction === 'function') cbs.onAction('dismissAccountError', { email: acc.email });
+          return;
+        }
         if (op === 'support') {
           if (typeof cbs.onAction === 'function') {
             cbs.onAction('openSupport', { url: acc.supportUrl || 'https://antigravity.google/support', email: acc.email });
@@ -3589,6 +3671,11 @@ svg[hidden] {
       })(actionBtns[a]);
     }
 
+    byId(root, 'ag-ac-feedback-close')?.addEventListener('click', () => {
+      const fb = byId(root, 'ag-ac-feedback');
+      if (fb) fb.hidden = true;
+      if (typeof callbacks?.onAction === 'function') callbacks.onAction('dismissFeedback', {});
+    });
     const swChinese = byId(root, 'ag-ac-sw-chinese');
     swChinese?.addEventListener('click', () => {
       const next = swChinese.getAttribute('aria-checked') !== 'true';
@@ -3621,6 +3708,36 @@ svg[hidden] {
     byId(root, 'ag-ac-btn-restart-host')?.addEventListener('click', () => {
       if (typeof callbacks?.onAction === 'function') callbacks.onAction('restartHost', {});
     });
+    byId(root, 'ag-ac-btn-check-update')?.addEventListener('click', () => {
+      if (typeof callbacks?.onAction === 'function') callbacks.onAction('checkUpdate', {});
+    });
+    byId(root, 'ag-ac-btn-apply-update')?.addEventListener('click', () => {
+      if (typeof callbacks?.onAction === 'function') callbacks.onAction('applyUpdate', {});
+    });
+    const uninstallModal = byId(root, 'ag-ac-uninstall-confirm');
+    const closeUninstallModal = () => {
+      if (uninstallModal) uninstallModal.hidden = true;
+    };
+    byId(root, 'ag-ac-btn-uninstall-plugin')?.addEventListener('click', () => {
+      if (uninstallModal) uninstallModal.hidden = false;
+    });
+    byId(root, 'ag-ac-uninstall-cancel')?.addEventListener('click', closeUninstallModal);
+    uninstallModal?.addEventListener('click', (ev) => {
+      if (ev.target === uninstallModal) closeUninstallModal();
+    });
+    byId(root, 'ag-ac-uninstall-ok')?.addEventListener('click', () => {
+      closeUninstallModal();
+      if (typeof callbacks?.onAction === 'function') callbacks.onAction('uninstallPlugin', {});
+    });
+    if (ownerDoc && typeof ownerDoc.addEventListener === 'function') {
+      ownerDoc.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape' && uninstallModal && !uninstallModal.hidden) {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          closeUninstallModal();
+        }
+      }, true);
+    }
   }
 
   function renderHostAccountsPage(root, data, renderOpts) {
@@ -3791,10 +3908,11 @@ svg[hidden] {
 
     var fbBox = byId(root, 'ag-ac-feedback');
     if (fbBox) {
+      var fbTextEl = byId(root, 'ag-ac-feedback-text') || fbBox;
       if (data.feedbackText) {
         fbBox.hidden = false;
-        if (fbBox.textContent !== data.feedbackText) fbBox.textContent = data.feedbackText;
-        var nextFbCls = 'ag-ns-note-box ' + (data.feedbackTone === 'error' ? 'is-error' : (data.feedbackTone === 'success' ? 'is-ok' : ''));
+        if (fbTextEl.textContent !== data.feedbackText) fbTextEl.textContent = data.feedbackText;
+        var nextFbCls = 'ag-ns-note-box ag-ac-feedback-bar ' + (data.feedbackTone === 'error' ? 'is-error' : (data.feedbackTone === 'success' ? 'is-ok' : ''));
         if (fbBox.className !== nextFbCls) fbBox.className = nextFbCls;
       } else {
         fbBox.hidden = true;
@@ -4166,12 +4284,27 @@ svg[hidden] {
                 reauthBanner.textContent = labels.statusReauth + (acc.authError ? (' · ' + acc.authError) : '');
                 poolsCell.appendChild(reauthBanner);
               } else if (acc.lastQuotaError) {
-                var staleErrBanner = doc.createElement('div');
-                staleErrBanner.className = 'ag-ac-pool-empty-banner is-danger';
-                staleErrBanner.setAttribute('data-ac-stale-error', 'true');
-                var staleUpdStr = acc.lastQuotaUpdatedAtMs ? new Date(acc.lastQuotaUpdatedAtMs).toLocaleTimeString() : '';
-                staleErrBanner.textContent = labels.quotaFailed + ' · ' + acc.lastQuotaError + (staleUpdStr ? (' · ' + labels.updatedAt + ' ' + staleUpdStr) : '');
-                poolsCell.appendChild(staleErrBanner);
+                var errAtMs = acc.lastQuotaErrorMeta?.at ? Date.parse(acc.lastQuotaErrorMeta.at) : NaN;
+                var errTooOld = Number.isFinite(errAtMs) && (nowMs - errAtMs > 10 * 60 * 1000) && barsSpec.length > 0;
+                if (!errTooOld) {
+                  var staleErrBanner = doc.createElement('div');
+                  staleErrBanner.className = 'ag-ac-pool-empty-banner is-danger is-dismissible';
+                  staleErrBanner.setAttribute('data-ac-stale-error', 'true');
+                  var staleUpdStr = acc.lastQuotaUpdatedAtMs ? new Date(acc.lastQuotaUpdatedAtMs).toLocaleTimeString() : '';
+                  var staleErrTxt = doc.createElement('span');
+                  staleErrTxt.className = 'ag-ac-feedback-text';
+                  staleErrTxt.textContent = labels.quotaFailed + ' · ' + acc.lastQuotaError + (staleUpdStr ? (' · ' + labels.updatedAt + ' ' + staleUpdStr) : '');
+                  staleErrBanner.appendChild(staleErrTxt);
+                  var dismissErrBtn = doc.createElement('button');
+                  dismissErrBtn.type = 'button';
+                  dismissErrBtn.className = 'ag-ac-dismiss-btn';
+                  dismissErrBtn.setAttribute('data-ac-op', 'dismissError');
+                  dismissErrBtn.setAttribute('aria-label', '关闭错误提示');
+                  dismissErrBtn.title = '关闭';
+                  dismissErrBtn.textContent = '×';
+                  staleErrBanner.appendChild(dismissErrBtn);
+                  poolsCell.appendChild(staleErrBanner);
+                }
               }
             }
 
@@ -4567,8 +4700,33 @@ svg[hidden] {
       const restartRow = byId(root, 'ag-ac-row-restart');
       if (restartRow) restartRow.hidden = !needsRestart;
       const prefsBadge = byId(root, 'ag-ac-prefs-badge');
+      const maint = data.maintenance && typeof data.maintenance === 'object' ? data.maintenance : null;
+      if (maint) {
+        const verPill = byId(root, 'ag-ac-update-ver-pill');
+        if (verPill) {
+          verPill.textContent = maint.badgeText || ('v' + (maint.currentVersion || '1.0.0'));
+          verPill.className = 'ag-ns-pill ' + (maint.updateAvailable ? 'is-warn' : 'is-idle');
+        }
+        const updDesc = byId(root, 'ag-ac-update-desc');
+        if (updDesc && maint.statusText) {
+          updDesc.textContent = maint.statusText;
+        }
+        const btnChk = byId(root, 'ag-ac-btn-check-update');
+        if (btnChk) btnChk.disabled = Boolean(maint.busy);
+        const btnUpd = byId(root, 'ag-ac-btn-apply-update');
+        if (btnUpd) {
+          btnUpd.disabled = Boolean(maint.busy);
+          if (maint.applyBtnLabel) btnUpd.textContent = maint.applyBtnLabel;
+        }
+        const btnUninst = byId(root, 'ag-ac-btn-uninstall-plugin');
+        if (btnUninst) btnUninst.disabled = Boolean(maint.busy);
+      }
       if (prefsBadge) {
-        if (needsRestart) {
+        if (maint && maint.updateAvailable) {
+          prefsBadge.hidden = false;
+          prefsBadge.className = 'ag-ns-pill is-warn';
+          prefsBadge.textContent = maint.summaryUpdateBadge || '有更新';
+        } else if (needsRestart) {
           prefsBadge.hidden = false;
           prefsBadge.className = 'ag-ns-pill is-warn';
           prefsBadge.textContent = cp.pendingRestartLabel || '待重启';

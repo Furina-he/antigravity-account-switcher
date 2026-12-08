@@ -246,6 +246,25 @@ function createLiveRequestHandler({ api, secret, getAllowedOrigins = null, onShu
           const { testProxyHealth } = require('./modules-config');
           return sendJson(res, 200, { ok: true, data: await testProxyHealth(request?.proxyUrl) });
         }
+        if (req.url === '/maintenance-status') {
+          const { getMaintenanceStatus } = require('./meter-maintenance');
+          return sendJson(res, 200, await getMaintenanceStatus({ checkRemote: Boolean(request?.checkRemote), currentDir: __dirname }));
+        }
+        if (req.url === '/maintenance-action') {
+          const { getMaintenanceStatus, prepareUpdateSource } = require('./meter-maintenance');
+          const act = String(request?.action || '').trim();
+          if (act === 'check') {
+            return sendJson(res, 200, await getMaintenanceStatus({ checkRemote: true, currentDir: __dirname }));
+          }
+          if (act === 'update_local' || act === 'update_github' || act === 'update_auto') {
+            const mode = act === 'update_local' ? 'local' : (act === 'update_github' ? 'github' : 'auto');
+            const prep = await prepareUpdateSource({ mode, currentDir: __dirname });
+            return sendJson(res, 200, prep?.ok
+              ? { ok: false, error: '当前处于 CDP 热挂载模式，请退出 Antigravity 后运行 node cli.js update 或 install.bat 完成持久化更新' }
+              : (prep || { ok: false, error: '准备更新源失败' }));
+          }
+          return sendJson(res, 200, { ok: false, error: '当前处于 CDP 热挂载模式，请运行 node cli.js restore 完成卸载' });
+        }
       } catch (e) {
         sendJson(res, 200, { ok: false, error: e.message });
       }

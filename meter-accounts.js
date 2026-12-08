@@ -4064,7 +4064,7 @@ function createAccountsManager(options = {}) {
             } : {}),
             tierId: rawTier || undefined,
             tierName: tierInfo.tierName || undefined,
-            ...(shouldAdoptToolsSnap ? { quotaSnapshot: toolsQuota.snapshot, lastQuotaUpdatedAtMs: toolsQuota.updatedAtMs } : {}),
+            ...(shouldAdoptToolsSnap ? { quotaSnapshot: toolsQuota.snapshot, lastQuotaUpdatedAtMs: toolsQuota.updatedAtMs, lastQuotaError: null, lastQuotaErrorMeta: null } : { lastQuotaError: null, lastQuotaErrorMeta: null }),
             ...(lastUsedMs && (!prev?.lastUsedAtMs || lastUsedMs > prev.lastUsedAtMs) ? { lastUsedAtMs: lastUsedMs } : {}),
             ...(susSig ? { suspended: true, suspendedReason: susSig.reason, suspendedAtMs: Date.now() } : {}),
             authInvalid: false,
@@ -4491,6 +4491,18 @@ function createAccountsManager(options = {}) {
         authInvalid: false,
         authError: null
       });
+      saveStore(store);
+      return { ok: true, account: sanitizeAccountForView(rec, store.activeAccountEmail) };
+    }
+
+    function dismissAccountError(email) {
+      const clean = normalizeEmail(email);
+      if (!clean) return { ok: false, error: '无效邮箱' };
+      const store = loadStore();
+      const rec = store.accounts[clean];
+      if (!rec) return { ok: false, error: '账号不存在' };
+      rec.lastQuotaError = null;
+      rec.lastQuotaErrorMeta = null;
       saveStore(store);
       return { ok: true, account: sanitizeAccountForView(rec, store.activeAccountEmail) };
     }
@@ -6957,6 +6969,7 @@ function createAccountsManager(options = {}) {
     cancelOAuthLogin,
     addAccountWithCredential,
     removeAccount,
+    dismissAccountError,
     ensureFreshTokenForAccount,
     refreshAccountQuota,
     getAccountRefreshStatus,
@@ -7298,6 +7311,8 @@ async function dispatchAccountsAction(mgr, payload = {}, options = {}) {
       return { ...mgr.cancelOAuthLogin(), overview: mgr.getOverviewState() };
     case 'remove':
       return { ...mgr.removeAccount(payload.email), overview: mgr.getOverviewState() };
+    case 'dismiss_error':
+      return { ...mgr.dismissAccountError(payload.email), overview: mgr.getOverviewState() };
     case 'refresh_quota': {
       const targetEmail = payload.email ? normalizeEmail(payload.email) : '';
       const refreshExtraOpts = {
