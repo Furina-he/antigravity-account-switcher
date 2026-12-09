@@ -3265,6 +3265,7 @@ function createAccountsManager(options = {}) {
       suspended: Boolean(rec.suspended),
       suspendedReason: rec.suspendedReason || null,
       suspendedAtMs: rec.suspendedAtMs || null,
+      hiddenInQuickSwitch: Boolean(rec.hiddenInQuickSwitch),
       supportUrl: GOOGLE_ANTIGRAVITY_SUPPORT_URL,
       tierId: rec.tierId || null,
       tierCode: tierInfo.tierCode || null,
@@ -3305,6 +3306,7 @@ function createAccountsManager(options = {}) {
       suspended: data.suspended !== undefined ? Boolean(data.suspended) : Boolean(prev.suspended),
       suspendedReason: data.suspendedReason !== undefined ? (data.suspendedReason || null) : (prev.suspendedReason || null),
       suspendedAtMs: data.suspendedAtMs !== undefined ? data.suspendedAtMs : (prev.suspendedAtMs || null),
+      hiddenInQuickSwitch: data.hiddenInQuickSwitch !== undefined ? Boolean(data.hiddenInQuickSwitch) : Boolean(prev.hiddenInQuickSwitch),
       actionEpoch: Number.isFinite(Number(data.actionEpoch)) ? Number(data.actionEpoch) : Number(prev.actionEpoch || 0),
       quotaSnapshot: data.quotaSnapshot !== undefined ? data.quotaSnapshot : (prev.quotaSnapshot || null),
       quotaSource: data.quotaSource !== undefined ? (data.quotaSource || null) : (prev.quotaSource || null),
@@ -4505,6 +4507,26 @@ function createAccountsManager(options = {}) {
       rec.lastQuotaErrorMeta = null;
       saveStore(store);
       return { ok: true, account: sanitizeAccountForView(rec, store.activeAccountEmail) };
+    }
+
+    function setAccountQuickSwitchHidden(email, hidden) {
+      const clean = normalizeEmail(email);
+      if (!clean) return { ok: false, error: '无效邮箱' };
+      const store = loadStore();
+      const rec = store.accounts[clean];
+      if (!rec) return { ok: false, error: '账号不存在' };
+      const nextHidden = Boolean(hidden);
+      rec.hiddenInQuickSwitch = nextHidden;
+      saveStore(store);
+      return {
+        ok: true,
+        email: clean,
+        hiddenInQuickSwitch: nextHidden,
+        message: nextHidden
+          ? `已将 ${maskEmail(clean)} 从快捷切号隐藏（凭据保留，可在设置页随时恢复）`
+          : `已将 ${maskEmail(clean)} 恢复显示到快捷切号`,
+        account: sanitizeAccountForView(rec, store.activeAccountEmail)
+      };
     }
 
     function removeAccount(email) {
@@ -6970,6 +6992,7 @@ function createAccountsManager(options = {}) {
     addAccountWithCredential,
     removeAccount,
     dismissAccountError,
+    setAccountQuickSwitchHidden,
     ensureFreshTokenForAccount,
     refreshAccountQuota,
     getAccountRefreshStatus,
@@ -7313,6 +7336,8 @@ async function dispatchAccountsAction(mgr, payload = {}, options = {}) {
       return { ...mgr.removeAccount(payload.email), overview: mgr.getOverviewState() };
     case 'dismiss_error':
       return { ...mgr.dismissAccountError(payload.email), overview: mgr.getOverviewState() };
+    case 'set_quick_switch_hidden':
+      return { ...mgr.setAccountQuickSwitchHidden(payload.email, Boolean(payload.hidden)), overview: mgr.getOverviewState() };
     case 'refresh_quota': {
       const targetEmail = payload.email ? normalizeEmail(payload.email) : '';
       const refreshExtraOpts = {

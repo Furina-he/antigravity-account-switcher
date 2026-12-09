@@ -1344,6 +1344,9 @@ svg[hidden] {
 .ag-ac-item.is-active > .ag-ac-item-summary {
   background: color-mix(in srgb, var(--ag-ns-accent) 7%, transparent);
 }
+.ag-ac-item.is-hidden-quick > .ag-ac-item-summary {
+  opacity: 0.72;
+}
 .ag-ac-rows.is-cards .ag-ac-item-summary {
   grid-template-columns: 1fr;
   gap: 10px;
@@ -1770,6 +1773,11 @@ svg[hidden] {
   border-color: color-mix(in srgb, var(--ag-ns-ok) 36%, transparent);
   background: color-mix(in srgb, var(--ag-ns-ok) 10%, transparent);
   opacity: 0.88;
+}
+.ag-ac-icon-btn.is-muted-active {
+  color: var(--ag-ns-warn);
+  border-color: color-mix(in srgb, var(--ag-ns-warn) 38%, transparent);
+  background: color-mix(in srgb, var(--ag-ns-warn) 10%, transparent);
 }
 .ag-ac-icon-btn.is-danger:hover:not(:disabled) {
   color: var(--ag-ns-danger);
@@ -2979,6 +2987,13 @@ svg[hidden] {
     } else if (kind === 'clock') {
       addCircle(8, 8, 6);
       addPath('M8 4.8V8l2.2 1.4');
+    } else if (kind === 'eye') {
+      addPath('M1.6 8s2.4-4 6.4-4 6.4 4 6.4 4-2.4 4-6.4 4-6.4-4-6.4-4Z');
+      addCircle(8, 8, 1.9);
+    } else if (kind === 'eye-off') {
+      addPath('M2.2 2.2l11.6 11.6');
+      addPath('M6.6 4.2A6.6 6.6 0 0 1 8 4c4 0 6.4 4 6.4 4a11.3 11.3 0 0 1-2.1 2.5');
+      addPath('M9.7 11.7A6.8 6.8 0 0 1 8 12c-4 0-6.4-4-6.4-4a11.5 11.5 0 0 1 2.7-3');
     }
     return svg;
   }
@@ -3469,6 +3484,16 @@ svg[hidden] {
           }
           if (typeof cbs.onAction === 'function') {
             cbs.onAction('switchAccount', { email: acc.email, account: acc });
+          }
+          return;
+        }
+        if (op === 'toggleQuickHide') {
+          if (busy) {
+            showToast(root, labels.busyBlocked || '已有账号操作进行中，请稍候');
+            return;
+          }
+          if (typeof cbs.onAction === 'function') {
+            cbs.onAction('toggleQuickHide', { email: acc.email, hidden: !Boolean(acc.hiddenInQuickSwitch) });
           }
           return;
         }
@@ -4101,6 +4126,7 @@ svg[hidden] {
           acc.authInvalid,
           acc.suspended,
           acc.suspendedReason || '',
+          Boolean(acc.hiddenInQuickSwitch),
           acc.tierCode || acc.tierName || acc.planLabel || '',
           acc.profilePictureUrl ? String(acc.profilePictureUrl).slice(0, 48) : '',
           acc.lastUsedAtMs || 0,
@@ -4148,7 +4174,7 @@ svg[hidden] {
             var lockZero = opts.lockZeroForEmail && String(opts.lockZeroForEmail).toLowerCase() === normEmail;
 
             var item = doc.createElement('div');
-            item.className = 'ag-ac-item' + (acc.isActive ? ' is-active' : '') + (isRowSwitching ? ' is-switching' : '');
+            item.className = 'ag-ac-item' + (acc.isActive ? ' is-active' : '') + (acc.hiddenInQuickSwitch ? ' is-hidden-quick' : '') + (isRowSwitching ? ' is-switching' : '');
             item.setAttribute('data-account-id', stableId);
             item.setAttribute('data-account-email', normEmail);
 
@@ -4204,6 +4230,12 @@ svg[hidden] {
               reTag.className = 'ag-ac-mini-tag is-warn';
               reTag.textContent = labels.statusReauth;
               tagRow.appendChild(reTag);
+            }
+            if (acc.hiddenInQuickSwitch) {
+              var hidTag = doc.createElement('span');
+              hidTag.className = 'ag-ac-mini-tag';
+              hidTag.textContent = labels.quickHiddenTag || '快捷切号已隐藏';
+              tagRow.appendChild(hidTag);
             }
 
             // 能力标签：只展示当前账号实际解锁模型；已下线模型（如 Argon）即使残留在旧缓存里也不渲染
@@ -4396,7 +4428,21 @@ svg[hidden] {
               opsCell.appendChild(swBtn);
             }
 
-            // 3. 移除图标按钮（页内直接展开确认条，不依赖宿主底层弹窗）
+            // 3. 快捷切号显示/隐藏切换按钮（保留凭据，恢复后随时一键重新显示）
+            var isQuickHidden = Boolean(acc.hiddenInQuickSwitch);
+            var qhBtn = doc.createElement('button');
+            qhBtn.type = 'button';
+            qhBtn.className = 'ag-ac-icon-btn' + (isQuickHidden ? ' is-muted-active' : '');
+            qhBtn.setAttribute('data-ac-op', 'toggleQuickHide');
+            qhBtn.setAttribute('aria-pressed', isQuickHidden ? 'true' : 'false');
+            qhBtn.title = isQuickHidden
+              ? (labels.showInQuickBtn || '恢复显示到快捷切号')
+              : (labels.hideFromQuickBtn || '从快捷切号隐藏（保留凭据）');
+            qhBtn.setAttribute('aria-label', qhBtn.title);
+            qhBtn.appendChild(createIconSvg(doc, isQuickHidden ? 'eye-off' : 'eye'));
+            opsCell.appendChild(qhBtn);
+
+            // 4. 移除图标按钮（页内直接展开确认条，不依赖宿主底层弹窗）
             var rmBtn = doc.createElement('button');
             rmBtn.type = 'button';
             rmBtn.className = 'ag-ac-icon-btn is-danger';

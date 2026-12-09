@@ -2239,11 +2239,22 @@ function createSidebarAccountController(deps = {}) {
     }
   }
 
+  function isAccountVisibleInQuickSwitch(acc) {
+    if (!acc) return false;
+    // 当前正在使用的账号始终保留在快捷菜单顶部，便于确认当前身份
+    if (acc.isActive) return true;
+    // 手动隐藏、服务停用、授权失效、或缺少可切换凭据的备用号在快捷切号中完全隐藏（仅在设置页可见）
+    if (acc.hiddenInQuickSwitch) return false;
+    if (acc.suspended || acc.authInvalid || acc.hasRefreshToken === false) return false;
+    return true;
+  }
+
   function render(force = false, opts = {}) {
     if (disposed || !shadowRoot) return;
     updateCompactAttr();
     const st = getState() || {};
     const accounts = Array.isArray(st.accounts) ? st.accounts : [];
+    const quickAccounts = accounts.filter(isAccountVisibleInQuickSwitch);
     const activeAcc = accounts.find((a) => a && a.isActive) || st.activeAccount || null;
     const hideEmail = Boolean(st.hideEmail);
     const busy = Boolean(st.busy);
@@ -2280,7 +2291,7 @@ function createSidebarAccountController(deps = {}) {
         dualQuota.credits ? `${dualQuota.credits.remaining}:${dualQuota.credits.unit}` : ''
       ],
       active: activeAcc ? [activeAcc.accountId || activeAcc.email, activeAcc.name, activeAcc.email, activeAcc.maskedEmail, activeAcc.planLabel || activeAcc.tierName, activeAcc.profilePictureUrl ? activeAcc.profilePictureUrl.slice(0, 48) : '', activeAcc.suspended, activeAcc.authInvalid] : null,
-      list: accounts.map((a) => [a.accountId || a.email, a.isActive, a.name, a.email, a.maskedEmail, a.planLabel || a.tierName, a.profilePictureUrl ? a.profilePictureUrl.slice(0, 48) : '', a.suspended, a.authInvalid, a.lastQuotaUpdatedAtMs, resolveCompactQuotaHint(a, a?.isActive ? quotaView : null).text])
+      list: quickAccounts.map((a) => [a.accountId || a.email, a.isActive, a.name, a.email, a.maskedEmail, a.planLabel || a.tierName, a.profilePictureUrl ? a.profilePictureUrl.slice(0, 48) : '', a.suspended, a.authInvalid, a.hiddenInQuickSwitch, a.lastQuotaUpdatedAtMs, resolveCompactQuotaHint(a, a?.isActive ? quotaView : null).text])
     });
     if (!force && sig === lastRenderSig) return;
     lastRenderSig = sig;
@@ -2417,7 +2428,7 @@ function createSidebarAccountController(deps = {}) {
     const popTitle = getPopEl('ag-sa-pop-title');
     const popCount = getPopEl('ag-sa-pop-count');
     if (popTitle) popTitle.textContent = t('sidebarAccount.quickSwitch');
-    if (popCount) popCount.textContent = String(accounts.length);
+    if (popCount) popCount.textContent = String(quickAccounts.length);
 
     const lblProfile = getPopEl('ag-sa-lbl-profile');
     const lblRefresh = getPopEl('ag-sa-lbl-refresh');
@@ -2456,7 +2467,7 @@ function createSidebarAccountController(deps = {}) {
         switchingEmail: switchingEmail || '',
         busy,
         emptyTxt: t('sidebarAccount.emptyAccounts'),
-        items: accounts.map((acc) => {
+        items: quickAccounts.map((acc) => {
           const qInfo = resolveCompactQuotaHint(acc, acc?.isActive ? quotaView : null);
           const pInfo = normalizePlanBadge(acc);
           return [
@@ -2469,6 +2480,7 @@ function createSidebarAccountController(deps = {}) {
             Boolean(acc.suspended),
             Boolean(acc.hasRefreshToken),
             Boolean(acc.authInvalid),
+            Boolean(acc.hiddenInQuickSwitch),
             acc.profilePictureUrl ? String(acc.profilePictureUrl).slice(0, 48) : '',
             qInfo.pct5h,
             qInfo.pctWeekly,
@@ -2488,14 +2500,14 @@ function createSidebarAccountController(deps = {}) {
             try { ch.remove(); } catch { listEl.removeChild(ch); }
           }
         }
-        if (accounts.length === 0) {
+        if (quickAccounts.length === 0) {
           const empty = doc.createElement('div');
           empty.className = 'sa-empty';
           empty.textContent = t('sidebarAccount.emptyAccounts');
           listEl.appendChild(empty);
         } else {
           const shouldAnimateCheck = Boolean(opts.animateOpen || switchedAccount);
-          for (const acc of accounts) {
+          for (const acc of quickAccounts) {
             const normAccEmail = String(acc.email || '').trim().toLowerCase();
             const isSwitchingThis = Boolean(switchingEmail && normAccEmail && switchingEmail === normAccEmail);
             const btn = doc.createElement('button');

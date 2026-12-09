@@ -577,7 +577,12 @@ async function syncQuotaFromHost(force = false, opts = {}) {
 }
 
 async function performAccountAction(action, extra = {}) {
-  const isRefreshOnly = action === 'refresh_quota' || action === 'verify_account' || action === 'oauth_cancel' || action === 'preview_tools';
+  const isRefreshOnly = action === 'refresh_quota'
+    || action === 'verify_account'
+    || action === 'oauth_cancel'
+    || action === 'preview_tools'
+    || action === 'set_quick_switch_hidden'
+    || action === 'dismiss_error';
   if (!isRefreshOnly) {
     accountsUiState.busy = true;
     renderAllUi();
@@ -1521,6 +1526,9 @@ function buildHostAccountsPageSnapshot() {
       supportBtn: t('accountsPage.supportBtn'),
       statusSuspended: t('accountsPage.statusSuspended'),
       statusReauth: t('accounts.reauthRequired'),
+      quickHiddenTag: t('accountsPage.quickHiddenTag'),
+      hideFromQuickBtn: t('accountsPage.hideFromQuickBtn'),
+      showInQuickBtn: t('accountsPage.showInQuickBtn'),
       quotaUnsynced: t('accountsPage.quotaUnsynced'),
       quotaUnknown: t('accountsPage.quotaUnknown'),
       quotaFailed: t('accountsPage.quotaFailed'),
@@ -1607,6 +1615,18 @@ hostSettingsCtrl = createHostSettingsController({
       setAccountFeedback('', 'idle', 0);
     } else if (actionName === 'dismissAccountError' && payload?.email) {
       void performAccountAction('dismiss_error', { email: payload.email });
+    } else if (actionName === 'toggleQuickHide' && payload?.email) {
+      void performAccountAction('set_quick_switch_hidden', {
+        email: payload.email,
+        hidden: Boolean(payload.hidden)
+      }).then((out) => {
+        if (out?.ok) {
+          showNativeSettingsToast(translateBackendText(out.message || t('accounts.actionDone')));
+        } else if (out?.error) {
+          showNativeSettingsToast(translateBackendText(out.error));
+        }
+        renderAllUi(true);
+      });
     } else if (actionName === 'toggleHideEmail') {
       toggleHideAccountEmail();
     } else if (actionName === 'refreshCurrent') {

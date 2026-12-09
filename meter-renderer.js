@@ -1798,6 +1798,21 @@ const PANEL_I18N = {
     "zh-CN": "待退出恢复",
     "zh-TW": "待結束恢復",
     "en": "Pending Exit"
+  },
+  "accountsPage.quickHiddenTag": {
+    "zh-CN": "快捷切号已隐藏",
+    "zh-TW": "快捷切換已隱藏",
+    "en": "Hidden in Switcher"
+  },
+  "accountsPage.hideFromQuickBtn": {
+    "zh-CN": "从快捷切号隐藏（保留凭据）",
+    "zh-TW": "從快捷切換隱藏（保留憑證）",
+    "en": "Hide from quick switcher (keep credentials)"
+  },
+  "accountsPage.showInQuickBtn": {
+    "zh-CN": "恢复显示到快捷切号",
+    "zh-TW": "恢復顯示至快捷切換",
+    "en": "Show in quick switcher"
   }
 };
 
@@ -3966,6 +3981,9 @@ svg[hidden] {
 .ag-ac-item.is-active > .ag-ac-item-summary {
   background: color-mix(in srgb, var(--ag-ns-accent) 7%, transparent);
 }
+.ag-ac-item.is-hidden-quick > .ag-ac-item-summary {
+  opacity: 0.72;
+}
 .ag-ac-rows.is-cards .ag-ac-item-summary {
   grid-template-columns: 1fr;
   gap: 10px;
@@ -4392,6 +4410,11 @@ svg[hidden] {
   border-color: color-mix(in srgb, var(--ag-ns-ok) 36%, transparent);
   background: color-mix(in srgb, var(--ag-ns-ok) 10%, transparent);
   opacity: 0.88;
+}
+.ag-ac-icon-btn.is-muted-active {
+  color: var(--ag-ns-warn);
+  border-color: color-mix(in srgb, var(--ag-ns-warn) 38%, transparent);
+  background: color-mix(in srgb, var(--ag-ns-warn) 10%, transparent);
 }
 .ag-ac-icon-btn.is-danger:hover:not(:disabled) {
   color: var(--ag-ns-danger);
@@ -5601,6 +5624,13 @@ svg[hidden] {
     } else if (kind === 'clock') {
       addCircle(8, 8, 6);
       addPath('M8 4.8V8l2.2 1.4');
+    } else if (kind === 'eye') {
+      addPath('M1.6 8s2.4-4 6.4-4 6.4 4 6.4 4-2.4 4-6.4 4-6.4-4-6.4-4Z');
+      addCircle(8, 8, 1.9);
+    } else if (kind === 'eye-off') {
+      addPath('M2.2 2.2l11.6 11.6');
+      addPath('M6.6 4.2A6.6 6.6 0 0 1 8 4c4 0 6.4 4 6.4 4a11.3 11.3 0 0 1-2.1 2.5');
+      addPath('M9.7 11.7A6.8 6.8 0 0 1 8 12c-4 0-6.4-4-6.4-4a11.5 11.5 0 0 1 2.7-3');
     }
     return svg;
   }
@@ -6091,6 +6121,16 @@ svg[hidden] {
           }
           if (typeof cbs.onAction === 'function') {
             cbs.onAction('switchAccount', { email: acc.email, account: acc });
+          }
+          return;
+        }
+        if (op === 'toggleQuickHide') {
+          if (busy) {
+            showToast(root, labels.busyBlocked || '已有账号操作进行中，请稍候');
+            return;
+          }
+          if (typeof cbs.onAction === 'function') {
+            cbs.onAction('toggleQuickHide', { email: acc.email, hidden: !Boolean(acc.hiddenInQuickSwitch) });
           }
           return;
         }
@@ -6723,6 +6763,7 @@ svg[hidden] {
           acc.authInvalid,
           acc.suspended,
           acc.suspendedReason || '',
+          Boolean(acc.hiddenInQuickSwitch),
           acc.tierCode || acc.tierName || acc.planLabel || '',
           acc.profilePictureUrl ? String(acc.profilePictureUrl).slice(0, 48) : '',
           acc.lastUsedAtMs || 0,
@@ -6770,7 +6811,7 @@ svg[hidden] {
             var lockZero = opts.lockZeroForEmail && String(opts.lockZeroForEmail).toLowerCase() === normEmail;
 
             var item = doc.createElement('div');
-            item.className = 'ag-ac-item' + (acc.isActive ? ' is-active' : '') + (isRowSwitching ? ' is-switching' : '');
+            item.className = 'ag-ac-item' + (acc.isActive ? ' is-active' : '') + (acc.hiddenInQuickSwitch ? ' is-hidden-quick' : '') + (isRowSwitching ? ' is-switching' : '');
             item.setAttribute('data-account-id', stableId);
             item.setAttribute('data-account-email', normEmail);
 
@@ -6826,6 +6867,12 @@ svg[hidden] {
               reTag.className = 'ag-ac-mini-tag is-warn';
               reTag.textContent = labels.statusReauth;
               tagRow.appendChild(reTag);
+            }
+            if (acc.hiddenInQuickSwitch) {
+              var hidTag = doc.createElement('span');
+              hidTag.className = 'ag-ac-mini-tag';
+              hidTag.textContent = labels.quickHiddenTag || '快捷切号已隐藏';
+              tagRow.appendChild(hidTag);
             }
 
             // 能力标签：只展示当前账号实际解锁模型；已下线模型（如 Argon）即使残留在旧缓存里也不渲染
@@ -7018,7 +7065,21 @@ svg[hidden] {
               opsCell.appendChild(swBtn);
             }
 
-            // 3. 移除图标按钮（页内直接展开确认条，不依赖宿主底层弹窗）
+            // 3. 快捷切号显示/隐藏切换按钮（保留凭据，恢复后随时一键重新显示）
+            var isQuickHidden = Boolean(acc.hiddenInQuickSwitch);
+            var qhBtn = doc.createElement('button');
+            qhBtn.type = 'button';
+            qhBtn.className = 'ag-ac-icon-btn' + (isQuickHidden ? ' is-muted-active' : '');
+            qhBtn.setAttribute('data-ac-op', 'toggleQuickHide');
+            qhBtn.setAttribute('aria-pressed', isQuickHidden ? 'true' : 'false');
+            qhBtn.title = isQuickHidden
+              ? (labels.showInQuickBtn || '恢复显示到快捷切号')
+              : (labels.hideFromQuickBtn || '从快捷切号隐藏（保留凭据）');
+            qhBtn.setAttribute('aria-label', qhBtn.title);
+            qhBtn.appendChild(createIconSvg(doc, isQuickHidden ? 'eye-off' : 'eye'));
+            opsCell.appendChild(qhBtn);
+
+            // 4. 移除图标按钮（页内直接展开确认条，不依赖宿主底层弹窗）
             var rmBtn = doc.createElement('button');
             rmBtn.type = 'button';
             rmBtn.className = 'ag-ac-icon-btn is-danger';
@@ -12322,11 +12383,22 @@ function createSidebarAccountController(deps = {}) {
     }
   }
 
+  function isAccountVisibleInQuickSwitch(acc) {
+    if (!acc) return false;
+    // 当前正在使用的账号始终保留在快捷菜单顶部，便于确认当前身份
+    if (acc.isActive) return true;
+    // 手动隐藏、服务停用、授权失效、或缺少可切换凭据的备用号在快捷切号中完全隐藏（仅在设置页可见）
+    if (acc.hiddenInQuickSwitch) return false;
+    if (acc.suspended || acc.authInvalid || acc.hasRefreshToken === false) return false;
+    return true;
+  }
+
   function render(force = false, opts = {}) {
     if (disposed || !shadowRoot) return;
     updateCompactAttr();
     const st = getState() || {};
     const accounts = Array.isArray(st.accounts) ? st.accounts : [];
+    const quickAccounts = accounts.filter(isAccountVisibleInQuickSwitch);
     const activeAcc = accounts.find((a) => a && a.isActive) || st.activeAccount || null;
     const hideEmail = Boolean(st.hideEmail);
     const busy = Boolean(st.busy);
@@ -12363,7 +12435,7 @@ function createSidebarAccountController(deps = {}) {
         dualQuota.credits ? `${dualQuota.credits.remaining}:${dualQuota.credits.unit}` : ''
       ],
       active: activeAcc ? [activeAcc.accountId || activeAcc.email, activeAcc.name, activeAcc.email, activeAcc.maskedEmail, activeAcc.planLabel || activeAcc.tierName, activeAcc.profilePictureUrl ? activeAcc.profilePictureUrl.slice(0, 48) : '', activeAcc.suspended, activeAcc.authInvalid] : null,
-      list: accounts.map((a) => [a.accountId || a.email, a.isActive, a.name, a.email, a.maskedEmail, a.planLabel || a.tierName, a.profilePictureUrl ? a.profilePictureUrl.slice(0, 48) : '', a.suspended, a.authInvalid, a.lastQuotaUpdatedAtMs, resolveCompactQuotaHint(a, a?.isActive ? quotaView : null).text])
+      list: quickAccounts.map((a) => [a.accountId || a.email, a.isActive, a.name, a.email, a.maskedEmail, a.planLabel || a.tierName, a.profilePictureUrl ? a.profilePictureUrl.slice(0, 48) : '', a.suspended, a.authInvalid, a.hiddenInQuickSwitch, a.lastQuotaUpdatedAtMs, resolveCompactQuotaHint(a, a?.isActive ? quotaView : null).text])
     });
     if (!force && sig === lastRenderSig) return;
     lastRenderSig = sig;
@@ -12500,7 +12572,7 @@ function createSidebarAccountController(deps = {}) {
     const popTitle = getPopEl('ag-sa-pop-title');
     const popCount = getPopEl('ag-sa-pop-count');
     if (popTitle) popTitle.textContent = t('sidebarAccount.quickSwitch');
-    if (popCount) popCount.textContent = String(accounts.length);
+    if (popCount) popCount.textContent = String(quickAccounts.length);
 
     const lblProfile = getPopEl('ag-sa-lbl-profile');
     const lblRefresh = getPopEl('ag-sa-lbl-refresh');
@@ -12539,7 +12611,7 @@ function createSidebarAccountController(deps = {}) {
         switchingEmail: switchingEmail || '',
         busy,
         emptyTxt: t('sidebarAccount.emptyAccounts'),
-        items: accounts.map((acc) => {
+        items: quickAccounts.map((acc) => {
           const qInfo = resolveCompactQuotaHint(acc, acc?.isActive ? quotaView : null);
           const pInfo = normalizePlanBadge(acc);
           return [
@@ -12552,6 +12624,7 @@ function createSidebarAccountController(deps = {}) {
             Boolean(acc.suspended),
             Boolean(acc.hasRefreshToken),
             Boolean(acc.authInvalid),
+            Boolean(acc.hiddenInQuickSwitch),
             acc.profilePictureUrl ? String(acc.profilePictureUrl).slice(0, 48) : '',
             qInfo.pct5h,
             qInfo.pctWeekly,
@@ -12571,14 +12644,14 @@ function createSidebarAccountController(deps = {}) {
             try { ch.remove(); } catch { listEl.removeChild(ch); }
           }
         }
-        if (accounts.length === 0) {
+        if (quickAccounts.length === 0) {
           const empty = doc.createElement('div');
           empty.className = 'sa-empty';
           empty.textContent = t('sidebarAccount.emptyAccounts');
           listEl.appendChild(empty);
         } else {
           const shouldAnimateCheck = Boolean(opts.animateOpen || switchedAccount);
-          for (const acc of accounts) {
+          for (const acc of quickAccounts) {
             const normAccEmail = String(acc.email || '').trim().toLowerCase();
             const isSwitchingThis = Boolean(switchingEmail && normAccEmail && switchingEmail === normAccEmail);
             const btn = doc.createElement('button');
@@ -14185,7 +14258,12 @@ async function syncQuotaFromHost(force = false, opts = {}) {
 }
 
 async function performAccountAction(action, extra = {}) {
-  const isRefreshOnly = action === 'refresh_quota' || action === 'verify_account' || action === 'oauth_cancel' || action === 'preview_tools';
+  const isRefreshOnly = action === 'refresh_quota'
+    || action === 'verify_account'
+    || action === 'oauth_cancel'
+    || action === 'preview_tools'
+    || action === 'set_quick_switch_hidden'
+    || action === 'dismiss_error';
   if (!isRefreshOnly) {
     accountsUiState.busy = true;
     renderAllUi();
@@ -15129,6 +15207,9 @@ function buildHostAccountsPageSnapshot() {
       supportBtn: t('accountsPage.supportBtn'),
       statusSuspended: t('accountsPage.statusSuspended'),
       statusReauth: t('accounts.reauthRequired'),
+      quickHiddenTag: t('accountsPage.quickHiddenTag'),
+      hideFromQuickBtn: t('accountsPage.hideFromQuickBtn'),
+      showInQuickBtn: t('accountsPage.showInQuickBtn'),
       quotaUnsynced: t('accountsPage.quotaUnsynced'),
       quotaUnknown: t('accountsPage.quotaUnknown'),
       quotaFailed: t('accountsPage.quotaFailed'),
@@ -15215,6 +15296,18 @@ hostSettingsCtrl = createHostSettingsController({
       setAccountFeedback('', 'idle', 0);
     } else if (actionName === 'dismissAccountError' && payload?.email) {
       void performAccountAction('dismiss_error', { email: payload.email });
+    } else if (actionName === 'toggleQuickHide' && payload?.email) {
+      void performAccountAction('set_quick_switch_hidden', {
+        email: payload.email,
+        hidden: Boolean(payload.hidden)
+      }).then((out) => {
+        if (out?.ok) {
+          showNativeSettingsToast(translateBackendText(out.message || t('accounts.actionDone')));
+        } else if (out?.error) {
+          showNativeSettingsToast(translateBackendText(out.error));
+        }
+        renderAllUi(true);
+      });
     } else if (actionName === 'toggleHideEmail') {
       toggleHideAccountEmail();
     } else if (actionName === 'refreshCurrent') {

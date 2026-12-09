@@ -331,6 +331,16 @@ describe('meter-accounts CRUD, legacy migration, switch & rollback', () => {
       assert.equal(backRes.verifiedEffective, true);
       assert.equal(currentCred.email, 'a@example.com');
 
+      // 2c. Toggle hiddenInQuickSwitch preserves credentials & persists in accounts_v1.json
+      const hideRes = await dispatchAccountsAction(mgr, { action: 'set_quick_switch_hidden', email: 'b@example.com', hidden: true });
+      assert.equal(hideRes.ok, true);
+      assert.equal(hideRes.hiddenInQuickSwitch, true);
+      assert.equal(hideRes.overview.accounts.find(a => a.email === 'b@example.com')?.hiddenInQuickSwitch, true);
+      assert.equal(hideRes.overview.accounts.find(a => a.email === 'b@example.com')?.hasRefreshToken, true);
+      const showRes = await dispatchAccountsAction(mgr, { action: 'set_quick_switch_hidden', email: 'b@example.com', hidden: false });
+      assert.equal(showRes.ok, true);
+      assert.equal(showRes.overview.accounts.find(a => a.email === 'b@example.com')?.hiddenInQuickSwitch, false);
+
       // 3. Remove account
       const rmRes = await dispatchAccountsAction(mgr, { action: 'remove', email: 'b@example.com' });
       assert.equal(rmRes.ok, true);
@@ -1079,6 +1089,39 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
                 ]
               }]
             }
+          }, {
+            accountId: 'a2',
+            email: 'ready@example.com',
+            maskedEmail: 'r***@example.com',
+            name: 'Bob',
+            isActive: false,
+            hasRefreshToken: true,
+            tierName: 'Google AI Pro',
+            planLabel: 'Pro'
+          }, {
+            accountId: 'a3',
+            email: 'paused@example.com',
+            maskedEmail: 'p***@example.com',
+            name: 'Paused',
+            isActive: false,
+            hasRefreshToken: true,
+            hiddenInQuickSwitch: true
+          }, {
+            accountId: 'a4',
+            email: 'banned@example.com',
+            maskedEmail: 'b***@example.com',
+            name: 'Banned',
+            isActive: false,
+            hasRefreshToken: true,
+            suspended: true
+          }, {
+            accountId: 'a5',
+            email: 'expired@example.com',
+            maskedEmail: 'e***@example.com',
+            name: 'Expired',
+            isActive: false,
+            hasRefreshToken: true,
+            authInvalid: true
           }]
         }),
         accountsAction: async () => ({ ok: true, available: false, count: 0, accounts: [] }),
@@ -1133,9 +1176,17 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
     assert.ok(popHost.shadowRoot.getElementById('ag-sa-act-settings'), 'converged native settings entry must exist');
 
     // Wait for initial overview hydration & verify quick-switcher renders BOTH 5h & weekly progress bars
+    // AND completely hides manually paused / suspended / authInvalid accounts from quick-switcher
     await new Promise(r => setTimeout(r, 20));
     api.sidebarAccountCtrl.render(true);
     const popList = popHost.shadowRoot.getElementById('ag-sa-list');
+    const quickOpts = popList.querySelectorAll('.sa-opt');
+    assert.equal(quickOpts.length, 2, 'quick-switcher must only show active + healthy usable backup accounts');
+    assert.equal(popHost.shadowRoot.getElementById('ag-sa-pop-count').textContent, '2');
+    assert.deepEqual(
+      quickOpts.map(el => el.getAttribute('data-account-email')),
+      ['user@example.com', 'ready@example.com']
+    );
     const win5h = popList.querySelector('[data-quota-win="5h"]');
     const win7d = popList.querySelector('[data-quota-win="weekly"]');
     assert.ok(win5h, 'quick-switcher item must display 5h quota bar');
@@ -1164,6 +1215,10 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
     assert.equal(openRes.ok, true);
     const acRoot = api.hostSettingsCtrl.getAccountsPageRoot();
     assert.ok(acRoot.getElementById('ag-ac-root'));
+    const settingsRows = acRoot.getElementById('ag-ac-rows').querySelectorAll('.ag-ac-item');
+    assert.equal(settingsRows.length, 5, 'Settings page must still display all accounts including hidden/unavailable ones');
+    assert.ok(acRoot.getElementById('ag-ac-rows').querySelector('.ag-ac-item.is-hidden-quick'), 'paused account row should be marked in Settings');
+    assert.ok(acRoot.getElementById('ag-ac-rows').querySelector('[data-ac-op="toggleQuickHide"]'), 'Settings rows must provide hide/show toggle button');
     assert.ok(acRoot.getElementById('ag-ac-hero-card'));
     assert.ok(acRoot.getElementById('ag-ac-feedback-close'), 'top feedback bar must have dismiss button');
     assert.ok(acRoot.getElementById('ag-ac-row-directBackupAccountQuotaQueryEnabled'));

@@ -1792,6 +1792,21 @@ const PANEL_I18N = {
     "zh-CN": "待退出恢复",
     "zh-TW": "待結束恢復",
     "en": "Pending Exit"
+  },
+  "accountsPage.quickHiddenTag": {
+    "zh-CN": "快捷切号已隐藏",
+    "zh-TW": "快捷切換已隱藏",
+    "en": "Hidden in Switcher"
+  },
+  "accountsPage.hideFromQuickBtn": {
+    "zh-CN": "从快捷切号隐藏（保留凭据）",
+    "zh-TW": "從快捷切換隱藏（保留憑證）",
+    "en": "Hide from quick switcher (keep credentials)"
+  },
+  "accountsPage.showInQuickBtn": {
+    "zh-CN": "恢复显示到快捷切号",
+    "zh-TW": "恢復顯示至快捷切換",
+    "en": "Show in quick switcher"
   }
 };
 
