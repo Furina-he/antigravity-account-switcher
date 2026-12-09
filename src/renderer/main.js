@@ -431,6 +431,11 @@ let pendingDirectPersistPromise = null;
 let nsHostToastText = '';
 let nsHostToastTimer = null;
 let feedbackAutoClearTimer = null;
+let lastHostQuotaSyncAtMs = 0;
+let hostQuotaSyncInFlight = null;
+let bootSyncRetryTimers = [];
+let onWindowFocusSync = null;
+let onDocVisibilitySync = null;
 
 function setAccountFeedback(text, tone = 'idle', autoDismissMs = 5500) {
   if (feedbackAutoClearTimer) {
@@ -553,27 +558,73 @@ async function previewAntigravityTools() {
   } catch { }
 }
 
-async function syncQuotaFromHost(force = false, opts = {}) {
-  try {
-    const res = await api.getQuota({ force: Boolean(force), manual: Boolean(opts.manual) });
-    if (res?.ok) {
-      if (res.data?.snapshot) {
-        quotaState.snapshot = res.data.snapshot;
-        quotaState.planStatus = res.data.planStatus || res.data.snapshot.planStatus || null;
-        quotaState.error = null;
+function hasExpiredActiveResetWindow(snapshot, nowMs = Date.now()) {
+  const pools = Array.isArray(snapshot?.pools) ? snapshot.pools : [];
+  if (!pools.length) return false;
+  const fetchedAtMs = Number(snapshot?.fetchedAtMs || 0);
+  for (const pool of pools) {
+    if (!pool || pool.noPermission) continue;
+    const buckets = Array.isArray(pool.buckets) ? pool.buckets : [];
+    for (const b of buckets) {
+      if (!b || b.isIncompleteSource) continue;
+      const rawReset = (b.resetAtMs !== null && b.resetAtMs !== undefined && b.resetAtMs !== '') ? Number(b.resetAtMs) : NaN;
+      const resetIso = b.resetTimeIso || b.resetTime || null;
+      const resetAtMs = (Number.isFinite(rawReset) && rawReset > 0)
+        ? rawReset
+        : (resetIso ? Date.parse(resetIso) : NaN);
+      if (Number.isFinite(resetAtMs) && resetAtMs > 0 && resetAtMs <= nowMs) {
+        const bFetched = Number(b.fetchedAtMs || fetchedAtMs || 0);
+        if (!bFetched || bFetched < resetAtMs) return true;
       }
-      if (res.overview && Array.isArray(res.overview.accounts)) {
-        accountsUiState.overview = res.overview;
-      }
-      renderAllUi();
-      return res;
     }
-    quotaState.error = res?.error || t('accounts.actionFail');
-    return res;
-  } catch (e) {
-    quotaState.error = e?.message || t('accounts.actionFail');
-    return { ok: false, error: quotaState.error };
   }
+  return false;
+}
+
+async function syncQuotaFromHost(force = false, opts = {}) {
+  if (hostQuotaSyncInFlight && !force) return hostQuotaSyncInFlight;
+  const run = (async () => {
+    try {
+      const res = await api.getQuota({ force: Boolean(force), manual: Boolean(opts.manual) });
+      if (res?.ok) {
+        if (res.data?.snapshot) {
+          quotaState.snapshot = res.data.snapshot;
+          quotaState.planStatus = res.data.planStatus || res.data.snapshot.planStatus || null;
+          quotaState.error = null;
+          lastHostQuotaSyncAtMs = Date.now();
+        }
+        if (res.overview && Array.isArray(res.overview.accounts)) {
+          accountsUiState.overview = res.overview;
+        }
+        renderAllUi();
+        return res;
+      }
+      quotaState.error = res?.error || t('accounts.actionFail');
+      return res;
+    } catch (e) {
+      quotaState.error = e?.message || t('accounts.actionFail');
+      return { ok: false, error: quotaState.error };
+    } finally {
+      if (hostQuotaSyncInFlight === run) hostQuotaSyncInFlight = null;
+    }
+  })();
+  hostQuotaSyncInFlight = run;
+  return run;
+}
+
+function syncQuotaFromHostIfStale({ minIntervalMs = 20000, force = false } = {}) {
+  if (disposed || accountsUiState.busy) return Promise.resolve(null);
+  const nowMs = Date.now();
+  const accts = Array.isArray(accountsUiState.overview?.accounts) ? accountsUiState.overview.accounts : [];
+  const activeAcc = accts.find((a) => a && a.isActive) || null;
+  const currentSnap = quotaState.snapshot || activeAcc?.quotaSnapshot || null;
+  const hasPools = Boolean(currentSnap && Array.isArray(currentSnap.pools) && currentSnap.pools.length > 0);
+  const crossedReset = hasPools && hasExpiredActiveResetWindow(currentSnap, nowMs);
+  const isStale = !lastHostQuotaSyncAtMs || (nowMs - lastHostQuotaSyncAtMs) >= minIntervalMs;
+  if (!force && hasPools && !crossedReset && !isStale) {
+    return Promise.resolve(null);
+  }
+  return syncQuotaFromHost(Boolean(force || crossedReset), { manual: false });
 }
 
 async function performAccountAction(action, extra = {}) {
@@ -642,6 +693,7 @@ function openPluginAccountsTab(opts = {}) {
         void refreshModulesStatus();
         void refreshMaintenanceStatus({ checkRemote: false });
         void previewAntigravityTools();
+        void syncQuotaFromHostIfStale({ minIntervalMs: 15000 });
       }
     });
     if (res?.ok || res?.pending) {
@@ -649,6 +701,7 @@ function openPluginAccountsTab(opts = {}) {
       void refreshModulesStatus();
       void refreshMaintenanceStatus({ checkRemote: false });
       void previewAntigravityTools();
+      void syncQuotaFromHostIfStale({ minIntervalMs: 15000 });
       return res;
     }
   }
@@ -1067,6 +1120,10 @@ async function triggerOAuthAddAccount(opts = {}) {
       onImportCurrent: () => {
         void (async () => {
           const out = await performAccountAction('import_current');
+          if (out?.ok) {
+            if (out.overview) syncActiveQuotaSnapshotFromOverview(out.overview, out.account?.email);
+            void syncQuotaFromHostIfStale({ minIntervalMs: 5000 });
+          }
           showNativeSettingsToast(out?.ok
             ? translateBackendText(out.message || t('accounts.actionDone'))
             : translateBackendText(out?.error || t('accounts.actionFail')));
@@ -1591,6 +1648,7 @@ hostSettingsCtrl = createHostSettingsController({
     void refreshModulesStatus();
     void refreshMaintenanceStatus({ checkRemote: false });
     void previewAntigravityTools();
+    void syncQuotaFromHostIfStale({ minIntervalMs: 15000 });
   },
   onNativeSettingChange: (key, value, meta) => {
     if (key === 'directBackupAccountQuotaQueryEnabled') {
@@ -1634,7 +1692,14 @@ hostSettingsCtrl = createHostSettingsController({
     } else if (actionName === 'importCurrent') {
       const acRoot = hostSettingsCtrl?.getAccountsPageRoot?.();
       const impBtn = acRoot?.getElementById?.('ag-ac-btn-import-current') || acRoot?.querySelector?.('#ag-ac-btn-import-current') || null;
-      void runWithFeedback(impBtn, () => performAccountAction('import_current'), {
+      void runWithFeedback(impBtn, async () => {
+        const out = await performAccountAction('import_current');
+        if (out?.ok) {
+          if (out.overview) syncActiveQuotaSnapshotFromOverview(out.overview, out.account?.email);
+          void syncQuotaFromHostIfStale({ minIntervalMs: 5000 });
+        }
+        return out;
+      }, {
         loadingText: currentPanelLanguage === 'en' ? 'Importing...' : '导入中…',
         successText: (out) => translateBackendText(out?.message || t('accounts.actionDone')),
         errorPrefix: currentPanelLanguage === 'en' ? 'Import failed' : '导入失败',
@@ -1702,6 +1767,7 @@ hostSettingsCtrl = createHostSettingsController({
     void refreshModulesStatus();
     void refreshMaintenanceStatus({ checkRemote: false });
     void previewAntigravityTools();
+    void syncQuotaFromHostIfStale({ minIntervalMs: 15000 });
     if (section) hostSettingsCtrl?.scrollToSection?.(section);
   }
 });
@@ -1733,6 +1799,11 @@ sidebarAccountCtrl = createSidebarAccountController({
   onMenuOpen: () => {
     syncHostSettingsThemeAttrs();
     void refreshAccountsOverview({ silent: true });
+    void syncQuotaFromHostIfStale({ minIntervalMs: 15000 });
+  },
+  onQuotaCardOpen: () => {
+    syncHostSettingsThemeAttrs();
+    void syncQuotaFromHostIfStale({ minIntervalMs: 15000 });
   }
 });
 
@@ -1777,13 +1848,61 @@ function startThemeWatch() {
   } catch { }
 }
 
+function clearBootSyncRetryTimers() {
+  for (const tid of bootSyncRetryTimers) {
+    try { clearTimeout(tid); } catch { }
+  }
+  bootSyncRetryTimers = [];
+}
+
+function scheduleBootQuotaSyncWithRetry() {
+  clearBootSyncRetryTimers();
+  const attempt = async (retryIdx) => {
+    if (disposed) return;
+    const res = await syncQuotaFromHost(false, { manual: false });
+    const hasLivePools = Boolean(res?.ok && Array.isArray(res?.data?.snapshot?.pools) && res.data.snapshot.pools.length > 0);
+    if (hasLivePools || disposed) {
+      clearBootSyncRetryTimers();
+      return;
+    }
+    // 刚启动或刚切号重启时本机 Language Server 可能尚未就绪，有限退避重试 2 次（不常驻轮询）
+    const delays = [2500, 6000];
+    if (retryIdx < delays.length) {
+      const tid = setTimeout(() => { void attempt(retryIdx + 1); }, delays[retryIdx]);
+      bootSyncRetryTimers.push(tid);
+    }
+  };
+  void attempt(0);
+}
+
+function startForegroundSyncListeners() {
+  try {
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      onWindowFocusSync = () => {
+        if (disposed) return;
+        void syncQuotaFromHostIfStale({ minIntervalMs: 60000 });
+      };
+      window.addEventListener('focus', onWindowFocusSync);
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      onDocVisibilitySync = () => {
+        if (disposed || document.visibilityState !== 'visible') return;
+        renderAllUi();
+        void syncQuotaFromHostIfStale({ minIntervalMs: 60000 });
+      };
+      document.addEventListener('visibilitychange', onDocVisibilitySync);
+    }
+  } catch { }
+}
+
 function boot() {
   if (disposed) return;
   syncHostSettingsThemeAttrs();
   startThemeWatch();
+  startForegroundSyncListeners();
   sidebarAccountCtrl.start({ watchDom: true });
   hostSettingsCtrl.start({ watchDom: true });
-  // 启动后仅拉取一次初始状态与当前宿主额度，不开启高频轮询
+  // 启动/切号重启后拉取初始状态与当前宿主额度；若宿主刚启动尚未就绪则有限重试 2 次，无常驻高频轮询
   void Promise.allSettled([
     refreshModulesStatus(),
     refreshAccountsOverview({ silent: true }),
@@ -1791,7 +1910,7 @@ function boot() {
   ]).then(() => {
     if (!disposed) {
       renderAllUi(true);
-      void syncQuotaFromHost(false, { manual: false });
+      scheduleBootQuotaSyncWithRetry();
     }
   });
 }
@@ -1799,8 +1918,21 @@ function boot() {
 function disposeAll() {
   if (disposed) return;
   disposed = true;
+  clearBootSyncRetryTimers();
   if (nsHostToastTimer) { clearTimeout(nsHostToastTimer); nsHostToastTimer = null; }
   if (feedbackAutoClearTimer) { clearTimeout(feedbackAutoClearTimer); feedbackAutoClearTimer = null; }
+  try {
+    if (onWindowFocusSync && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('focus', onWindowFocusSync);
+    }
+  } catch { }
+  onWindowFocusSync = null;
+  try {
+    if (onDocVisibilitySync && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', onDocVisibilitySync);
+    }
+  } catch { }
+  onDocVisibilitySync = null;
   try { themeObserver?.disconnect?.(); } catch { }
   themeObserver = null;
   try {

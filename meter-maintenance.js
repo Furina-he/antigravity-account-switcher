@@ -88,6 +88,43 @@ function readJsonSafe(filePath, fallback = null) {
   }
 }
 
+function readGitHeadSha(dirPath) {
+  try {
+    if (!dirPath) return null;
+    const dotGit = path.join(dirPath, '.git');
+    if (!fs.existsSync(dotGit)) return null;
+    let gitDir = dotGit;
+    if (fs.statSync(dotGit).isFile()) {
+      const m = fs.readFileSync(dotGit, 'utf8').match(/^gitdir:\s*(.+)$/m);
+      if (!m) return null;
+      gitDir = path.resolve(dirPath, m[1].trim());
+    }
+    const headFile = path.join(gitDir, 'HEAD');
+    if (!fs.existsSync(headFile)) return null;
+    const head = fs.readFileSync(headFile, 'utf8').trim();
+    if (/^[0-9a-f]{40}$/i.test(head)) return head.toLowerCase();
+    const refMatch = head.match(/^ref:\s*(.+)$/);
+    if (!refMatch) return null;
+    const refName = refMatch[1].trim();
+    const refPath = path.join(gitDir, ...refName.split('/'));
+    if (fs.existsSync(refPath)) {
+      const sha = fs.readFileSync(refPath, 'utf8').trim();
+      if (/^[0-9a-f]{40}$/i.test(sha)) return sha.toLowerCase();
+    }
+    const packedRefs = path.join(gitDir, 'packed-refs');
+    if (fs.existsSync(packedRefs)) {
+      for (const line of fs.readFileSync(packedRefs, 'utf8').split(/\r?\n/)) {
+        if (!line || line.startsWith('#') || line.startsWith('^')) continue;
+        const [sha, ref] = line.trim().split(/\s+/);
+        if (ref === refName && /^[0-9a-f]{40}$/i.test(sha || '')) return sha.toLowerCase();
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function sha256File(filePath) {
   try {
     if (!filePath || !fs.existsSync(filePath)) return '';
@@ -188,6 +225,8 @@ async function fetchBufferWithProxy(urlStr, opts = {}, depth = 0) {
   }
   const res = await requestWithProxyTunnel(urlStr, {
     method: 'GET',
+    binary: true,
+    maxBytes: Number(opts.maxBytes) > 0 ? Number(opts.maxBytes) : (32 * 1024 * 1024),
     timeoutMs: Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 30000,
     headers: {
       'User-Agent': `antigravity-account-switcher/${PROJECT_VERSION}`,
@@ -204,8 +243,10 @@ async function fetchBufferWithProxy(urlStr, opts = {}, depth = 0) {
   if (status < 200 || status >= 300) {
     throw new Error(`HTTP ${status || 'ERR'} (${new URL(urlStr).hostname})`);
   }
-  const body = Buffer.isBuffer(res.body) ? res.body : Buffer.from(res.body || '', 'utf8');
-  return { statusCode: status, body, headers: res.headers || {} };
+  const body = Buffer.isBuffer(res?.body)
+    ? res.body
+    : Buffer.from(res?.body ?? res?.text ?? '', 'utf8');
+  return { statusCode: status, body, headers: res?.headers || {} };
 }
 
 /**
@@ -301,7 +342,14 @@ async function fetchRemoteLatestCommit(options = {}) {
     accept: 'application/vnd.github+json',
     timeoutMs: options.timeoutMs || 12000
   });
-  const parsed = JSON.parse(res.body.toString('utf8'));
+  const rawText = res?.body ? res.body.toString('utf8').trim() : '';
+  if (!rawText) throw new Error('GitHub API 返回空响应，请检查代理或网络后重试');
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('GitHub API 响应格式异常，请稍后重试');
+  }
   const sha = String(parsed?.sha || '').trim();
   if (!sha) throw new Error('GitHub API 未返回有效提交哈希');
   return {
@@ -348,8 +396,11 @@ async function getMaintenanceStatus(options = {}) {
     }
   }
 
+  const localGitHeadSha = (!localUpdateAvailable && localValid && installerDir)
+    ? readGitHeadSha(installerDir)
+    : null;
   const installedCommitSha = String(
-    installInfo?.installedCommitSha || lastMaintenance?.commitSha || ''
+    installInfo?.installedCommitSha || lastMaintenance?.commitSha || localGitHeadSha || ''
   ).trim() || null;
   const remoteUpdateAvailable = Boolean(
     remote?.sha && (!installedCommitSha || installedCommitSha !== remote.sha)
@@ -691,6 +742,7 @@ module.exports = {
   REQUIRED_PACKAGE_FILES,
   resolveSystemNodeBinary,
   isAllowedDownloadUrl,
+  readGitHeadSha,
   computeDirFingerprint,
   validateSourcePackageDir,
   extractZipBufferToDir,

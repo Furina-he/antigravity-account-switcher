@@ -7314,8 +7314,37 @@ async function dispatchAccountsAction(mgr, payload = {}, options = {}) {
       return mgr.getOverviewState();
     case 'detect_active':
       return { ok: true, active: await mgr.detectCurrentActiveAccount(), overview: mgr.getOverviewState() };
-    case 'import_current':
-      return { ...(await mgr.importFromCurrentClient()), overview: mgr.getOverviewState() };
+    case 'import_current': {
+      const res = await mgr.importFromCurrentClient();
+      // 导入当前账号后顺手通过本机宿主同步一次最新额度快照（零 Google 直连风险，超时或失败不阻塞导入）
+      if (
+        res?.ok &&
+        res.account?.email &&
+        typeof options.fetchActiveHostSnapshot === 'function' &&
+        typeof mgr.syncActiveHostQuotaSnapshot === 'function'
+      ) {
+        let timer = null;
+        try {
+          const timeoutMs = Number(options.preSwitchQuotaTimeoutMs) > 0
+            ? Number(options.preSwitchQuotaTimeoutMs)
+            : 2500;
+          const hostRes = await Promise.race([
+            Promise.resolve().then(() => options.fetchActiveHostSnapshot()),
+            new Promise(resolve => {
+              timer = setTimeout(() => resolve(null), timeoutMs);
+            })
+          ]);
+          const hostEmail = normalizeEmail(hostRes?.email || res.account.email);
+          const pools = hostRes?.snapshot?.pools;
+          if (hostRes && hostRes.ok !== false && Array.isArray(pools) && pools.length > 0 && hostEmail) {
+            mgr.syncActiveHostQuotaSnapshot(hostRes, hostEmail);
+          }
+        } catch { } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+      return { ...res, overview: mgr.getOverviewState() };
+    }
     case 'preview_tools':
       return mgr.listAntigravityToolsAccounts();
     case 'import_tools':

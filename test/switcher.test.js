@@ -50,11 +50,13 @@ const { restore } = require('../restore');
 const { registerMeterIpcHandlers } = require('../meter-main');
 const {
   isAllowedDownloadUrl,
+  readGitHeadSha,
   extractZipBufferToDir,
   getMaintenanceStatus,
   prepareStandaloneRestoreRunner,
   scheduleDeferredMaintenance
 } = require('../meter-maintenance');
+const { requestWithProxyTunnel } = require('../meter-proxy');
 const {
   WINDOWS_TASK_NAME,
   MACOS_AGENT_LABEL,
@@ -260,7 +262,13 @@ describe('meter-accounts CRUD, legacy migration, switch & rollback', () => {
       let observedHostEmail = 'a@example.com';
 
       const mockCredStore = {
-        getPaths: () => ({ desktopDbPath: '', googleAccountsPath: '' }),
+        getPaths: () => ({ desktopDbPath: '', googleAccountsPath: '', oauthCredsPath: '' }),
+        readWindowsSystemCredential: () => ({
+          id_token_email: currentCred.email,
+          token: { access_token: currentCred.token, refresh_token: 'ref-a', expiry: '2099-01-01T00:00:00Z' }
+        }),
+        readMacKeychainCredential: () => null,
+        readLinuxSecretCredential: () => null,
         captureSnapshot: () => ({ ...currentCred }),
         applyCredential: ({ email, accessToken }) => {
           currentCred = { email, token: accessToken };
@@ -340,6 +348,28 @@ describe('meter-accounts CRUD, legacy migration, switch & rollback', () => {
       const showRes = await dispatchAccountsAction(mgr, { action: 'set_quick_switch_hidden', email: 'b@example.com', hidden: false });
       assert.equal(showRes.ok, true);
       assert.equal(showRes.overview.accounts.find(a => a.email === 'b@example.com')?.hiddenInQuickSwitch, false);
+
+      // 2d. import_current opportunistically records active host local quota snapshot
+      const impRes = await dispatchAccountsAction(mgr, { action: 'import_current' }, {
+        fetchActiveHostSnapshot: async () => ({
+          ok: true,
+          email: 'a@example.com',
+          fetchedAtMs: Date.now(),
+          snapshot: {
+            pools: [{
+              poolKey: 'shared_gemini_main',
+              title: 'Gemini',
+              remainingFraction: 0.91,
+              percentText: '91%',
+              buckets: [
+                { windowKey: '5h', windowShort: '5h', remainingFraction: 0.91, percentText: '91%' }
+              ]
+            }]
+          }
+        })
+      });
+      assert.equal(impRes.ok, true);
+      assert.equal(impRes.overview.accounts.find(a => a.email === 'a@example.com')?.quotaSnapshot?.pools?.[0]?.remainingFraction, 0.91);
 
       // 3. Remove account
       const rmRes = await dispatchAccountsAction(mgr, { action: 'remove', email: 'b@example.com' });
@@ -1046,6 +1076,9 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
     modal.appendChild(splitRow);
     doc.body.appendChild(modal);
 
+    let getQuotaCalls = 0;
+    const pastResetIso = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    const futureResetIso = new Date(Date.now() + 2 * 24 * 3600 * 1000).toISOString();
     const win = {
       innerWidth: 1280,
       innerHeight: 800,
@@ -1097,7 +1130,18 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
             isActive: false,
             hasRefreshToken: true,
             tierName: 'Google AI Pro',
-            planLabel: 'Pro'
+            planLabel: 'Pro',
+            quotaSnapshot: {
+              pools: [{
+                poolKey: 'shared_gemini_main',
+                title: 'Gemini',
+                remainingFraction: 0,
+                buckets: [
+                  { windowKey: '5h', windowShort: '5h', remainingFraction: 0, percentText: '0%', resetTimeIso: pastResetIso },
+                  { windowKey: 'weekly', windowShort: '7d', remainingFraction: 0.72, percentText: '72%', resetTimeIso: futureResetIso }
+                ]
+              }]
+            }
           }, {
             accountId: 'a3',
             email: 'paused@example.com',
@@ -1125,7 +1169,7 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
           }]
         }),
         accountsAction: async () => ({ ok: true, available: false, count: 0, accounts: [] }),
-        getQuota: async () => ({ ok: false }),
+        getQuota: async () => { getQuotaCalls += 1; return { ok: false }; },
         getModulesStatus: async () => ({ ok: true, data: { modules: { meter: { enabled: true, directBackupAccountQuotaQueryEnabled: false }, chinese: { enabled: true, language: 'zh-CN' }, proxy: { enabled: false, proxyUrl: 'http://127.0.0.1:7890' } } }, runtime: {} }),
         getMaintenanceStatus: async () => ({
           ok: true,
@@ -1193,6 +1237,20 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
     assert.ok(win7d, 'quick-switcher item must display weekly (7d) quota bar');
     assert.equal(win5h.querySelector('.sa-opt-fill').style.width, '65%');
     assert.equal(win7d.querySelector('.sa-opt-fill').style.width, '88%');
+    // Verify backup account whose 5h resetTimeIso has passed auto-recognizes as ≈已重置 (100% ok) in quick-switcher
+    const backupOpt = quickOpts[1];
+    const backup5h = backupOpt.querySelector('[data-quota-win="5h"]');
+    const backup7d = backupOpt.querySelector('[data-quota-win="weekly"]');
+    assert.equal(backup5h.getAttribute('data-assumed-reset'), 'true', 'expired backup 5h window must mark assumed reset');
+    assert.equal(backup5h.querySelector('.sa-opt-fill').style.width, '100%');
+    assert.equal(backup5h.querySelector('.sa-opt-qtext').textContent, '≈已重置');
+    assert.equal(backup7d.getAttribute('data-assumed-reset'), null);
+    assert.equal(backup7d.querySelector('.sa-opt-fill').style.width, '72%');
+    // Verify opening quick-switcher triggers on-demand local quota sync when stale
+    const callsBeforeOpen = getQuotaCalls;
+    saHost.shadowRoot.getElementById('ag-sa-trigger').click();
+    await new Promise(r => setTimeout(r, 15));
+    assert.ok(getQuotaCalls > callsBeforeOpen, 'opening quick-switcher should trigger on-demand local host quota sync');
     const barCssMatch = bundle.match(/\.sa-opt-bar\s*\{[^}]*\}/);
     const fillCssMatch = bundle.match(/\.sa-opt-fill\s*\{[^}]*\}/);
     assert.ok(barCssMatch && barCssMatch[0].includes('display: block'), '.sa-opt-bar must be display:block so bar renders');
@@ -1324,6 +1382,49 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
       assert.equal(st.ok, true);
       assert.equal(st.localValid, true);
       assert.equal(st.localUpdateAvailable, false);
+
+      // Local git HEAD SHA is auto-resolved when installed matches local source -> no false remote update
+      const localSha = readGitHeadSha(rootDir);
+      assert.match(String(localSha || ''), /^[0-9a-f]{40}$/);
+      assert.equal(st.installedCommitSha, localSha);
+      const stRemoteSame = await getMaintenanceStatus({
+        stateDir,
+        currentDir: rootDir,
+        asarPath: fakeAsar,
+        checkRemote: true,
+        fetchBuffer: async () => ({
+          statusCode: 200,
+          body: Buffer.from(JSON.stringify({ sha: localSha, commit: { message: 'latest commit' } }), 'utf8'),
+          headers: {}
+        })
+      });
+      assert.equal(stRemoteSame.remoteError, null);
+      assert.equal(stRemoteSame.remote?.sha, localSha);
+      assert.equal(stRemoteSame.remoteUpdateAvailable, false);
+      assert.equal(stRemoteSame.updateAvailable, false);
+
+      // Verify requestWithProxyTunnel returns exact raw binary Buffer in res.body (no UTF-8 corruption)
+      const http = require('node:http');
+      const rawBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0xff, 0xfe, 0x00, 0x80, 0x99]);
+      const srv = http.createServer((_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+        res.end(rawBytes);
+      });
+      await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+      try {
+        const port = srv.address().port;
+        const binRes = await requestWithProxyTunnel(`http://127.0.0.1:${port}/archive.zip`, {
+          method: 'GET',
+          binary: true,
+          useProxy: false
+        });
+        assert.equal(binRes.ok, true);
+        assert.equal(binRes.statusCode, 200);
+        assert.equal(Buffer.isBuffer(binRes.body), true);
+        assert.deepEqual(binRes.body, rawBytes);
+      } finally {
+        await new Promise(resolve => srv.close(resolve));
+      }
 
       const runner = prepareStandaloneRestoreRunner(stateDir, rootDir);
       assert.equal(runner.ok, true);

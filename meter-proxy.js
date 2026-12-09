@@ -708,13 +708,18 @@ function requestWithProxyTunnel(urlStr, options = {}) {
             }
             settled = true;
             diag.durationMs = Date.now() - startMs;
-            const text = Buffer.concat(chunks).toString('utf8');
+            const rawBuffer = Buffer.concat(chunks);
+            const text = options.binary ? '' : rawBuffer.toString('utf8');
             let json = null;
-            try { json = text ? JSON.parse(text) : null; } catch { }
+            if (!options.binary) {
+              try { json = text ? JSON.parse(text) : null; } catch { }
+            }
             resolve({
               ok: res.statusCode >= 200 && res.statusCode < 300,
               status: res.statusCode,
+              statusCode: res.statusCode,
               headers: res.headers,
+              body: rawBuffer,
               text,
               json,
               diagnostics: { ...diag }

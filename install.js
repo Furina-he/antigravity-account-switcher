@@ -573,6 +573,15 @@ async function install(options = {}) {
         fs.existsSync(previousManifest.installerDir)
       ) ? previousManifest.installerDir : __dirname;
 
+      let detectedLocalCommitSha = null;
+      try {
+        const { readGitHeadSha } = require('./meter-maintenance');
+        detectedLocalCommitSha = readGitHeadSha(__dirname);
+      } catch {}
+      const resolvedCommitSha = (options.preserveInstallerMeta && previousManifest?.installedCommitSha)
+        ? previousManifest.installedCommitSha
+        : (detectedLocalCommitSha || null);
+
       const manifest = {
         name: 'antigravity-account-switcher',
         meterVersion: PROJECT_VERSION,
@@ -580,9 +589,7 @@ async function install(options = {}) {
         installed,
         installerDir: preservedInstallerDir,
         cliPath: path.join(preservedInstallerDir, 'cli.js'),
-        ...(options.preserveInstallerMeta && previousManifest?.installedCommitSha
-          ? { installedCommitSha: previousManifest.installedCommitSha }
-          : {}),
+        ...(resolvedCommitSha ? { installedCommitSha: resolvedCommitSha } : {}),
         ...(options.preserveInstallerMeta && previousManifest?.lastUpdateSourceDir && fs.existsSync(previousManifest.lastUpdateSourceDir)
           ? { lastUpdateSourceDir: previousManifest.lastUpdateSourceDir }
           : {}),

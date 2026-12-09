@@ -10165,6 +10165,7 @@ function createSidebarAccountController(deps = {}) {
     onOpenNativeSettings = null,
     onOpenSupportUrl = null,
     onMenuOpen = null,
+    onQuotaCardOpen = null,
     onOpenProfileHome = null
   } = deps;
 
@@ -10361,6 +10362,29 @@ function createSidebarAccountController(deps = {}) {
       }
     }
 
+    const formatLiveResetCountdown = (bucket) => {
+      if (!bucket) return '';
+      const rawResetAt = (bucket.resetAtMs !== null && bucket.resetAtMs !== undefined && bucket.resetAtMs !== '')
+        ? Number(bucket.resetAtMs)
+        : NaN;
+      const resetIso = bucket.resetTimeIso || bucket.resetTime || null;
+      const resetAtMs = (Number.isFinite(rawResetAt) && rawResetAt > 0)
+        ? rawResetAt
+        : (resetIso ? Date.parse(resetIso) : NaN);
+      if (Number.isFinite(resetAtMs) && resetAtMs > 0) {
+        const diff = resetAtMs - Date.now();
+        if (diff <= 0) return '';
+        const totalMin = Math.floor(diff / 60000);
+        const days = Math.floor(totalMin / 1440);
+        const hrs = Math.floor((totalMin % 1440) / 60);
+        const mins = totalMin % 60;
+        if (days > 0) return `${days}d ${hrs}h`;
+        if (hrs > 0) return `${hrs}h ${mins}m`;
+        return `${Math.max(1, mins)}m`;
+      }
+      return String(bucket.countdownText || bucket.resetTimeText || '');
+    };
+
     return {
       hasAny: pct5h !== null || pctWeekly !== null,
       pct5h,
@@ -10370,8 +10394,8 @@ function createSidebarAccountController(deps = {}) {
       currentModelLabel: String(quotaView?.currentModel?.productLabel || ''),
       currentModelPoolKey: String(curPoolKey || ''),
       isFallbackPool,
-      reset5h: String(b5h?.countdownText || b5h?.resetTimeText || ''),
-      resetWeekly: String(bWeekly?.countdownText || bWeekly?.resetTimeText || ''),
+      reset5h: formatLiveResetCountdown(b5h),
+      resetWeekly: formatLiveResetCountdown(bWeekly),
       reset5hTime: String(b5h?.resetTimeText || ''),
       resetWeeklyTime: String(bWeekly?.resetTimeText || ''),
       fetchedAtMs: Number(quotaView?.fetchedAtMs || acc?.lastQuotaUpdatedAtMs || 0) || null,
@@ -10432,7 +10456,7 @@ function createSidebarAccountController(deps = {}) {
     };
   }
 
-  function resolveCompactQuotaHint(acc, liveQuotaView = null) {
+  function resolveCompactQuotaHint(acc, liveQuotaView = null, nowMsArg = Date.now()) {
     if (!acc) return { text: '', pct: null, pct5h: null, pctWeekly: null, tone: 'muted', bars: [] };
     if (acc.suspended) return { text: t('accountsPage.statusSuspended'), pct: null, pct5h: null, pctWeekly: null, tone: 'danger', bars: [] };
     if (acc.authInvalid) return { text: t('accounts.reauthRequired'), pct: null, pct5h: null, pctWeekly: null, tone: 'warn', bars: [] };
@@ -10464,8 +10488,34 @@ function createSidebarAccountController(deps = {}) {
     };
     const toneFor = (pct) => (pct === null ? 'muted' : (pct <= 15 ? 'danger' : (pct <= 40 ? 'warn' : 'ok')));
 
-    let pct5h = parseBucketPct(b5h);
-    let pctWeekly = parseBucketPct(b7d);
+    const nowMs = Number.isFinite(Number(nowMsArg)) ? Number(nowMsArg) : Date.now();
+    const isBackup = !acc.isActive;
+    const accRecordedAtMs = Number(acc?.lastQuotaUpdatedAtMs || acc?.quotaSnapshot?.fetchedAtMs || 0);
+    const isBucketAssumedReset = (bucket, winKey) => {
+      if (!isBackup || !bucket) return false;
+      const wk = String(bucket.windowKey || '').toLowerCase();
+      const src = String(bucket.fractionSource || '').toLowerCase();
+      if (wk === 'quota' || src === 'client_config' || bucket.isIncompleteSource) return false;
+      if (bucket.isResetPassed || bucket.resetPassed) return true;
+      const rawResetAt = (bucket.resetAtMs !== null && bucket.resetAtMs !== undefined && bucket.resetAtMs !== '')
+        ? Number(bucket.resetAtMs)
+        : NaN;
+      const resetIso = bucket.resetTimeIso || bucket.resetTime || null;
+      const resetAtMs = (Number.isFinite(rawResetAt) && rawResetAt > 0)
+        ? rawResetAt
+        : (resetIso ? Date.parse(resetIso) : NaN);
+      if (Number.isFinite(resetAtMs) && resetAtMs > 0) {
+        return resetAtMs <= nowMs;
+      }
+      const bRecAt = Number(bucket.fetchedAtMs || accRecordedAtMs || 0);
+      const durMs = winKey === '5h' ? (5 * 3600 * 1000) : (7 * 24 * 3600 * 1000);
+      return Number.isFinite(bRecAt) && bRecAt > 0 && (bRecAt + durMs) <= nowMs;
+    };
+
+    const assumedReset5h = isBucketAssumedReset(b5h, '5h');
+    const assumedResetWeekly = isBucketAssumedReset(b7d, 'weekly');
+    let pct5h = assumedReset5h ? 100 : parseBucketPct(b5h);
+    let pctWeekly = assumedResetWeekly ? 100 : parseBucketPct(b7d);
     if (pct5h === null && pctWeekly === null) {
       const fallbackPct = parseBucketPct(buckets[0] || null, main.remainingFraction);
       if (fallbackPct === null) {
@@ -10477,35 +10527,43 @@ function createSidebarAccountController(deps = {}) {
     const qStr = getQuotaUiStrings(lastLang);
     const label5h = lastLang === 'en' ? '5H' : (lastLang === 'zh-TW' ? '5小時' : '5小时');
     const labelWeekly = lastLang === 'en' ? '7D' : (lastLang === 'zh-TW' ? '週額度' : '周额度');
+    const resetShort = lastLang === 'en' ? '≈Reset' : (lastLang === 'zh-TW' ? '≈已重設' : '≈已重置');
+    const resetTitleSuffix = lastLang === 'en'
+      ? ' · Reset window passed (updates on switch)'
+      : (lastLang === 'zh-TW' ? ' · 重設時間已過（切入後同步真實額度）' : ' · 重置时间已过（切入后同步真实额度）');
     const bars = [
       {
         key: '5h',
         label: label5h,
         pct: pct5h,
         hasVal: pct5h !== null,
-        valText: pct5h !== null ? `${pct5h}%` : '--',
-        tone: toneFor(pct5h),
-        title: qStr.tipFmt(qStr.arc5hLabel, pct5h)
+        assumedReset: assumedReset5h,
+        valText: assumedReset5h ? resetShort : (pct5h !== null ? `${pct5h}%` : '--'),
+        tone: assumedReset5h ? 'ok' : toneFor(pct5h),
+        title: assumedReset5h ? `${qStr.arc5hLabel} ${resetShort}${resetTitleSuffix}` : qStr.tipFmt(qStr.arc5hLabel, pct5h)
       },
       {
         key: 'weekly',
         label: labelWeekly,
         pct: pctWeekly,
         hasVal: pctWeekly !== null,
-        valText: pctWeekly !== null ? `${pctWeekly}%` : '--',
-        tone: toneFor(pctWeekly),
-        title: qStr.tipFmt(qStr.arcWeeklyLabel, pctWeekly)
+        assumedReset: assumedResetWeekly,
+        valText: assumedResetWeekly ? resetShort : (pctWeekly !== null ? `${pctWeekly}%` : '--'),
+        tone: assumedResetWeekly ? 'ok' : toneFor(pctWeekly),
+        title: assumedResetWeekly ? `${qStr.arcWeeklyLabel} ${resetShort}${resetTitleSuffix}` : qStr.tipFmt(qStr.arcWeeklyLabel, pctWeekly)
       }
     ];
     const primaryPct = pct5h !== null ? pct5h : pctWeekly;
     const summaryParts = [];
-    if (pct5h !== null) summaryParts.push(`5H ${pct5h}%`);
-    if (pctWeekly !== null) summaryParts.push(`7D ${pctWeekly}%`);
+    if (pct5h !== null) summaryParts.push(`5H ${assumedReset5h ? resetShort : `${pct5h}%`}`);
+    if (pctWeekly !== null) summaryParts.push(`7D ${assumedResetWeekly ? resetShort : `${pctWeekly}%`}`);
     return {
       text: summaryParts.join(' · ') || t('accountsPage.quotaUnknown'),
       pct: primaryPct,
       pct5h,
       pctWeekly,
+      assumedReset5h,
+      assumedResetWeekly,
       tone: toneFor(primaryPct),
       bars
     };
@@ -12280,6 +12338,9 @@ function createSidebarAccountController(deps = {}) {
     syncQuotaCardContent();
     card.hidden = false;
     positionQuotaCard();
+    if (typeof onQuotaCardOpen === 'function') {
+      try { onQuotaCardOpen(); } catch { }
+    }
     return true;
   }
 
@@ -12698,8 +12759,9 @@ function createSidebarAccountController(deps = {}) {
               qRow.className = 'sa-opt-quota-grid';
               for (const bSpec of qInfo.bars) {
                 const cell = doc.createElement('span');
-                cell.className = 'sa-opt-qcell';
+                cell.className = 'sa-opt-qcell' + (bSpec.assumedReset ? ' is-assumed-reset' : '');
                 cell.setAttribute('data-quota-win', bSpec.key);
+                if (bSpec.assumedReset) cell.setAttribute('data-assumed-reset', 'true');
                 if (bSpec.title) cell.title = bSpec.title;
 
                 const head = doc.createElement('span');
@@ -14112,6 +14174,11 @@ let pendingDirectPersistPromise = null;
 let nsHostToastText = '';
 let nsHostToastTimer = null;
 let feedbackAutoClearTimer = null;
+let lastHostQuotaSyncAtMs = 0;
+let hostQuotaSyncInFlight = null;
+let bootSyncRetryTimers = [];
+let onWindowFocusSync = null;
+let onDocVisibilitySync = null;
 
 function setAccountFeedback(text, tone = 'idle', autoDismissMs = 5500) {
   if (feedbackAutoClearTimer) {
@@ -14234,27 +14301,73 @@ async function previewAntigravityTools() {
   } catch { }
 }
 
-async function syncQuotaFromHost(force = false, opts = {}) {
-  try {
-    const res = await api.getQuota({ force: Boolean(force), manual: Boolean(opts.manual) });
-    if (res?.ok) {
-      if (res.data?.snapshot) {
-        quotaState.snapshot = res.data.snapshot;
-        quotaState.planStatus = res.data.planStatus || res.data.snapshot.planStatus || null;
-        quotaState.error = null;
+function hasExpiredActiveResetWindow(snapshot, nowMs = Date.now()) {
+  const pools = Array.isArray(snapshot?.pools) ? snapshot.pools : [];
+  if (!pools.length) return false;
+  const fetchedAtMs = Number(snapshot?.fetchedAtMs || 0);
+  for (const pool of pools) {
+    if (!pool || pool.noPermission) continue;
+    const buckets = Array.isArray(pool.buckets) ? pool.buckets : [];
+    for (const b of buckets) {
+      if (!b || b.isIncompleteSource) continue;
+      const rawReset = (b.resetAtMs !== null && b.resetAtMs !== undefined && b.resetAtMs !== '') ? Number(b.resetAtMs) : NaN;
+      const resetIso = b.resetTimeIso || b.resetTime || null;
+      const resetAtMs = (Number.isFinite(rawReset) && rawReset > 0)
+        ? rawReset
+        : (resetIso ? Date.parse(resetIso) : NaN);
+      if (Number.isFinite(resetAtMs) && resetAtMs > 0 && resetAtMs <= nowMs) {
+        const bFetched = Number(b.fetchedAtMs || fetchedAtMs || 0);
+        if (!bFetched || bFetched < resetAtMs) return true;
       }
-      if (res.overview && Array.isArray(res.overview.accounts)) {
-        accountsUiState.overview = res.overview;
-      }
-      renderAllUi();
-      return res;
     }
-    quotaState.error = res?.error || t('accounts.actionFail');
-    return res;
-  } catch (e) {
-    quotaState.error = e?.message || t('accounts.actionFail');
-    return { ok: false, error: quotaState.error };
   }
+  return false;
+}
+
+async function syncQuotaFromHost(force = false, opts = {}) {
+  if (hostQuotaSyncInFlight && !force) return hostQuotaSyncInFlight;
+  const run = (async () => {
+    try {
+      const res = await api.getQuota({ force: Boolean(force), manual: Boolean(opts.manual) });
+      if (res?.ok) {
+        if (res.data?.snapshot) {
+          quotaState.snapshot = res.data.snapshot;
+          quotaState.planStatus = res.data.planStatus || res.data.snapshot.planStatus || null;
+          quotaState.error = null;
+          lastHostQuotaSyncAtMs = Date.now();
+        }
+        if (res.overview && Array.isArray(res.overview.accounts)) {
+          accountsUiState.overview = res.overview;
+        }
+        renderAllUi();
+        return res;
+      }
+      quotaState.error = res?.error || t('accounts.actionFail');
+      return res;
+    } catch (e) {
+      quotaState.error = e?.message || t('accounts.actionFail');
+      return { ok: false, error: quotaState.error };
+    } finally {
+      if (hostQuotaSyncInFlight === run) hostQuotaSyncInFlight = null;
+    }
+  })();
+  hostQuotaSyncInFlight = run;
+  return run;
+}
+
+function syncQuotaFromHostIfStale({ minIntervalMs = 20000, force = false } = {}) {
+  if (disposed || accountsUiState.busy) return Promise.resolve(null);
+  const nowMs = Date.now();
+  const accts = Array.isArray(accountsUiState.overview?.accounts) ? accountsUiState.overview.accounts : [];
+  const activeAcc = accts.find((a) => a && a.isActive) || null;
+  const currentSnap = quotaState.snapshot || activeAcc?.quotaSnapshot || null;
+  const hasPools = Boolean(currentSnap && Array.isArray(currentSnap.pools) && currentSnap.pools.length > 0);
+  const crossedReset = hasPools && hasExpiredActiveResetWindow(currentSnap, nowMs);
+  const isStale = !lastHostQuotaSyncAtMs || (nowMs - lastHostQuotaSyncAtMs) >= minIntervalMs;
+  if (!force && hasPools && !crossedReset && !isStale) {
+    return Promise.resolve(null);
+  }
+  return syncQuotaFromHost(Boolean(force || crossedReset), { manual: false });
 }
 
 async function performAccountAction(action, extra = {}) {
@@ -14323,6 +14436,7 @@ function openPluginAccountsTab(opts = {}) {
         void refreshModulesStatus();
         void refreshMaintenanceStatus({ checkRemote: false });
         void previewAntigravityTools();
+        void syncQuotaFromHostIfStale({ minIntervalMs: 15000 });
       }
     });
     if (res?.ok || res?.pending) {
@@ -14330,6 +14444,7 @@ function openPluginAccountsTab(opts = {}) {
       void refreshModulesStatus();
       void refreshMaintenanceStatus({ checkRemote: false });
       void previewAntigravityTools();
+      void syncQuotaFromHostIfStale({ minIntervalMs: 15000 });
       return res;
     }
   }
@@ -14748,6 +14863,10 @@ async function triggerOAuthAddAccount(opts = {}) {
       onImportCurrent: () => {
         void (async () => {
           const out = await performAccountAction('import_current');
+          if (out?.ok) {
+            if (out.overview) syncActiveQuotaSnapshotFromOverview(out.overview, out.account?.email);
+            void syncQuotaFromHostIfStale({ minIntervalMs: 5000 });
+          }
           showNativeSettingsToast(out?.ok
             ? translateBackendText(out.message || t('accounts.actionDone'))
             : translateBackendText(out?.error || t('accounts.actionFail')));
@@ -15272,6 +15391,7 @@ hostSettingsCtrl = createHostSettingsController({
     void refreshModulesStatus();
     void refreshMaintenanceStatus({ checkRemote: false });
     void previewAntigravityTools();
+    void syncQuotaFromHostIfStale({ minIntervalMs: 15000 });
   },
   onNativeSettingChange: (key, value, meta) => {
     if (key === 'directBackupAccountQuotaQueryEnabled') {
@@ -15315,7 +15435,14 @@ hostSettingsCtrl = createHostSettingsController({
     } else if (actionName === 'importCurrent') {
       const acRoot = hostSettingsCtrl?.getAccountsPageRoot?.();
       const impBtn = acRoot?.getElementById?.('ag-ac-btn-import-current') || acRoot?.querySelector?.('#ag-ac-btn-import-current') || null;
-      void runWithFeedback(impBtn, () => performAccountAction('import_current'), {
+      void runWithFeedback(impBtn, async () => {
+        const out = await performAccountAction('import_current');
+        if (out?.ok) {
+          if (out.overview) syncActiveQuotaSnapshotFromOverview(out.overview, out.account?.email);
+          void syncQuotaFromHostIfStale({ minIntervalMs: 5000 });
+        }
+        return out;
+      }, {
         loadingText: currentPanelLanguage === 'en' ? 'Importing...' : '导入中…',
         successText: (out) => translateBackendText(out?.message || t('accounts.actionDone')),
         errorPrefix: currentPanelLanguage === 'en' ? 'Import failed' : '导入失败',
@@ -15383,6 +15510,7 @@ hostSettingsCtrl = createHostSettingsController({
     void refreshModulesStatus();
     void refreshMaintenanceStatus({ checkRemote: false });
     void previewAntigravityTools();
+    void syncQuotaFromHostIfStale({ minIntervalMs: 15000 });
     if (section) hostSettingsCtrl?.scrollToSection?.(section);
   }
 });
@@ -15414,6 +15542,11 @@ sidebarAccountCtrl = createSidebarAccountController({
   onMenuOpen: () => {
     syncHostSettingsThemeAttrs();
     void refreshAccountsOverview({ silent: true });
+    void syncQuotaFromHostIfStale({ minIntervalMs: 15000 });
+  },
+  onQuotaCardOpen: () => {
+    syncHostSettingsThemeAttrs();
+    void syncQuotaFromHostIfStale({ minIntervalMs: 15000 });
   }
 });
 
@@ -15458,13 +15591,61 @@ function startThemeWatch() {
   } catch { }
 }
 
+function clearBootSyncRetryTimers() {
+  for (const tid of bootSyncRetryTimers) {
+    try { clearTimeout(tid); } catch { }
+  }
+  bootSyncRetryTimers = [];
+}
+
+function scheduleBootQuotaSyncWithRetry() {
+  clearBootSyncRetryTimers();
+  const attempt = async (retryIdx) => {
+    if (disposed) return;
+    const res = await syncQuotaFromHost(false, { manual: false });
+    const hasLivePools = Boolean(res?.ok && Array.isArray(res?.data?.snapshot?.pools) && res.data.snapshot.pools.length > 0);
+    if (hasLivePools || disposed) {
+      clearBootSyncRetryTimers();
+      return;
+    }
+    // 刚启动或刚切号重启时本机 Language Server 可能尚未就绪，有限退避重试 2 次（不常驻轮询）
+    const delays = [2500, 6000];
+    if (retryIdx < delays.length) {
+      const tid = setTimeout(() => { void attempt(retryIdx + 1); }, delays[retryIdx]);
+      bootSyncRetryTimers.push(tid);
+    }
+  };
+  void attempt(0);
+}
+
+function startForegroundSyncListeners() {
+  try {
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      onWindowFocusSync = () => {
+        if (disposed) return;
+        void syncQuotaFromHostIfStale({ minIntervalMs: 60000 });
+      };
+      window.addEventListener('focus', onWindowFocusSync);
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      onDocVisibilitySync = () => {
+        if (disposed || document.visibilityState !== 'visible') return;
+        renderAllUi();
+        void syncQuotaFromHostIfStale({ minIntervalMs: 60000 });
+      };
+      document.addEventListener('visibilitychange', onDocVisibilitySync);
+    }
+  } catch { }
+}
+
 function boot() {
   if (disposed) return;
   syncHostSettingsThemeAttrs();
   startThemeWatch();
+  startForegroundSyncListeners();
   sidebarAccountCtrl.start({ watchDom: true });
   hostSettingsCtrl.start({ watchDom: true });
-  // 启动后仅拉取一次初始状态与当前宿主额度，不开启高频轮询
+  // 启动/切号重启后拉取初始状态与当前宿主额度；若宿主刚启动尚未就绪则有限重试 2 次，无常驻高频轮询
   void Promise.allSettled([
     refreshModulesStatus(),
     refreshAccountsOverview({ silent: true }),
@@ -15472,7 +15653,7 @@ function boot() {
   ]).then(() => {
     if (!disposed) {
       renderAllUi(true);
-      void syncQuotaFromHost(false, { manual: false });
+      scheduleBootQuotaSyncWithRetry();
     }
   });
 }
@@ -15480,8 +15661,21 @@ function boot() {
 function disposeAll() {
   if (disposed) return;
   disposed = true;
+  clearBootSyncRetryTimers();
   if (nsHostToastTimer) { clearTimeout(nsHostToastTimer); nsHostToastTimer = null; }
   if (feedbackAutoClearTimer) { clearTimeout(feedbackAutoClearTimer); feedbackAutoClearTimer = null; }
+  try {
+    if (onWindowFocusSync && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('focus', onWindowFocusSync);
+    }
+  } catch { }
+  onWindowFocusSync = null;
+  try {
+    if (onDocVisibilitySync && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', onDocVisibilitySync);
+    }
+  } catch { }
+  onDocVisibilitySync = null;
   try { themeObserver?.disconnect?.(); } catch { }
   themeObserver = null;
   try {

@@ -21,6 +21,7 @@ function createSidebarAccountController(deps = {}) {
     onOpenNativeSettings = null,
     onOpenSupportUrl = null,
     onMenuOpen = null,
+    onQuotaCardOpen = null,
     onOpenProfileHome = null
   } = deps;
 
@@ -217,6 +218,29 @@ function createSidebarAccountController(deps = {}) {
       }
     }
 
+    const formatLiveResetCountdown = (bucket) => {
+      if (!bucket) return '';
+      const rawResetAt = (bucket.resetAtMs !== null && bucket.resetAtMs !== undefined && bucket.resetAtMs !== '')
+        ? Number(bucket.resetAtMs)
+        : NaN;
+      const resetIso = bucket.resetTimeIso || bucket.resetTime || null;
+      const resetAtMs = (Number.isFinite(rawResetAt) && rawResetAt > 0)
+        ? rawResetAt
+        : (resetIso ? Date.parse(resetIso) : NaN);
+      if (Number.isFinite(resetAtMs) && resetAtMs > 0) {
+        const diff = resetAtMs - Date.now();
+        if (diff <= 0) return '';
+        const totalMin = Math.floor(diff / 60000);
+        const days = Math.floor(totalMin / 1440);
+        const hrs = Math.floor((totalMin % 1440) / 60);
+        const mins = totalMin % 60;
+        if (days > 0) return `${days}d ${hrs}h`;
+        if (hrs > 0) return `${hrs}h ${mins}m`;
+        return `${Math.max(1, mins)}m`;
+      }
+      return String(bucket.countdownText || bucket.resetTimeText || '');
+    };
+
     return {
       hasAny: pct5h !== null || pctWeekly !== null,
       pct5h,
@@ -226,8 +250,8 @@ function createSidebarAccountController(deps = {}) {
       currentModelLabel: String(quotaView?.currentModel?.productLabel || ''),
       currentModelPoolKey: String(curPoolKey || ''),
       isFallbackPool,
-      reset5h: String(b5h?.countdownText || b5h?.resetTimeText || ''),
-      resetWeekly: String(bWeekly?.countdownText || bWeekly?.resetTimeText || ''),
+      reset5h: formatLiveResetCountdown(b5h),
+      resetWeekly: formatLiveResetCountdown(bWeekly),
       reset5hTime: String(b5h?.resetTimeText || ''),
       resetWeeklyTime: String(bWeekly?.resetTimeText || ''),
       fetchedAtMs: Number(quotaView?.fetchedAtMs || acc?.lastQuotaUpdatedAtMs || 0) || null,
@@ -288,7 +312,7 @@ function createSidebarAccountController(deps = {}) {
     };
   }
 
-  function resolveCompactQuotaHint(acc, liveQuotaView = null) {
+  function resolveCompactQuotaHint(acc, liveQuotaView = null, nowMsArg = Date.now()) {
     if (!acc) return { text: '', pct: null, pct5h: null, pctWeekly: null, tone: 'muted', bars: [] };
     if (acc.suspended) return { text: t('accountsPage.statusSuspended'), pct: null, pct5h: null, pctWeekly: null, tone: 'danger', bars: [] };
     if (acc.authInvalid) return { text: t('accounts.reauthRequired'), pct: null, pct5h: null, pctWeekly: null, tone: 'warn', bars: [] };
@@ -320,8 +344,34 @@ function createSidebarAccountController(deps = {}) {
     };
     const toneFor = (pct) => (pct === null ? 'muted' : (pct <= 15 ? 'danger' : (pct <= 40 ? 'warn' : 'ok')));
 
-    let pct5h = parseBucketPct(b5h);
-    let pctWeekly = parseBucketPct(b7d);
+    const nowMs = Number.isFinite(Number(nowMsArg)) ? Number(nowMsArg) : Date.now();
+    const isBackup = !acc.isActive;
+    const accRecordedAtMs = Number(acc?.lastQuotaUpdatedAtMs || acc?.quotaSnapshot?.fetchedAtMs || 0);
+    const isBucketAssumedReset = (bucket, winKey) => {
+      if (!isBackup || !bucket) return false;
+      const wk = String(bucket.windowKey || '').toLowerCase();
+      const src = String(bucket.fractionSource || '').toLowerCase();
+      if (wk === 'quota' || src === 'client_config' || bucket.isIncompleteSource) return false;
+      if (bucket.isResetPassed || bucket.resetPassed) return true;
+      const rawResetAt = (bucket.resetAtMs !== null && bucket.resetAtMs !== undefined && bucket.resetAtMs !== '')
+        ? Number(bucket.resetAtMs)
+        : NaN;
+      const resetIso = bucket.resetTimeIso || bucket.resetTime || null;
+      const resetAtMs = (Number.isFinite(rawResetAt) && rawResetAt > 0)
+        ? rawResetAt
+        : (resetIso ? Date.parse(resetIso) : NaN);
+      if (Number.isFinite(resetAtMs) && resetAtMs > 0) {
+        return resetAtMs <= nowMs;
+      }
+      const bRecAt = Number(bucket.fetchedAtMs || accRecordedAtMs || 0);
+      const durMs = winKey === '5h' ? (5 * 3600 * 1000) : (7 * 24 * 3600 * 1000);
+      return Number.isFinite(bRecAt) && bRecAt > 0 && (bRecAt + durMs) <= nowMs;
+    };
+
+    const assumedReset5h = isBucketAssumedReset(b5h, '5h');
+    const assumedResetWeekly = isBucketAssumedReset(b7d, 'weekly');
+    let pct5h = assumedReset5h ? 100 : parseBucketPct(b5h);
+    let pctWeekly = assumedResetWeekly ? 100 : parseBucketPct(b7d);
     if (pct5h === null && pctWeekly === null) {
       const fallbackPct = parseBucketPct(buckets[0] || null, main.remainingFraction);
       if (fallbackPct === null) {
@@ -333,35 +383,43 @@ function createSidebarAccountController(deps = {}) {
     const qStr = getQuotaUiStrings(lastLang);
     const label5h = lastLang === 'en' ? '5H' : (lastLang === 'zh-TW' ? '5小時' : '5小时');
     const labelWeekly = lastLang === 'en' ? '7D' : (lastLang === 'zh-TW' ? '週額度' : '周额度');
+    const resetShort = lastLang === 'en' ? '≈Reset' : (lastLang === 'zh-TW' ? '≈已重設' : '≈已重置');
+    const resetTitleSuffix = lastLang === 'en'
+      ? ' · Reset window passed (updates on switch)'
+      : (lastLang === 'zh-TW' ? ' · 重設時間已過（切入後同步真實額度）' : ' · 重置时间已过（切入后同步真实额度）');
     const bars = [
       {
         key: '5h',
         label: label5h,
         pct: pct5h,
         hasVal: pct5h !== null,
-        valText: pct5h !== null ? `${pct5h}%` : '--',
-        tone: toneFor(pct5h),
-        title: qStr.tipFmt(qStr.arc5hLabel, pct5h)
+        assumedReset: assumedReset5h,
+        valText: assumedReset5h ? resetShort : (pct5h !== null ? `${pct5h}%` : '--'),
+        tone: assumedReset5h ? 'ok' : toneFor(pct5h),
+        title: assumedReset5h ? `${qStr.arc5hLabel} ${resetShort}${resetTitleSuffix}` : qStr.tipFmt(qStr.arc5hLabel, pct5h)
       },
       {
         key: 'weekly',
         label: labelWeekly,
         pct: pctWeekly,
         hasVal: pctWeekly !== null,
-        valText: pctWeekly !== null ? `${pctWeekly}%` : '--',
-        tone: toneFor(pctWeekly),
-        title: qStr.tipFmt(qStr.arcWeeklyLabel, pctWeekly)
+        assumedReset: assumedResetWeekly,
+        valText: assumedResetWeekly ? resetShort : (pctWeekly !== null ? `${pctWeekly}%` : '--'),
+        tone: assumedResetWeekly ? 'ok' : toneFor(pctWeekly),
+        title: assumedResetWeekly ? `${qStr.arcWeeklyLabel} ${resetShort}${resetTitleSuffix}` : qStr.tipFmt(qStr.arcWeeklyLabel, pctWeekly)
       }
     ];
     const primaryPct = pct5h !== null ? pct5h : pctWeekly;
     const summaryParts = [];
-    if (pct5h !== null) summaryParts.push(`5H ${pct5h}%`);
-    if (pctWeekly !== null) summaryParts.push(`7D ${pctWeekly}%`);
+    if (pct5h !== null) summaryParts.push(`5H ${assumedReset5h ? resetShort : `${pct5h}%`}`);
+    if (pctWeekly !== null) summaryParts.push(`7D ${assumedResetWeekly ? resetShort : `${pctWeekly}%`}`);
     return {
       text: summaryParts.join(' · ') || t('accountsPage.quotaUnknown'),
       pct: primaryPct,
       pct5h,
       pctWeekly,
+      assumedReset5h,
+      assumedResetWeekly,
       tone: toneFor(primaryPct),
       bars
     };
@@ -2136,6 +2194,9 @@ function createSidebarAccountController(deps = {}) {
     syncQuotaCardContent();
     card.hidden = false;
     positionQuotaCard();
+    if (typeof onQuotaCardOpen === 'function') {
+      try { onQuotaCardOpen(); } catch { }
+    }
     return true;
   }
 
@@ -2554,8 +2615,9 @@ function createSidebarAccountController(deps = {}) {
               qRow.className = 'sa-opt-quota-grid';
               for (const bSpec of qInfo.bars) {
                 const cell = doc.createElement('span');
-                cell.className = 'sa-opt-qcell';
+                cell.className = 'sa-opt-qcell' + (bSpec.assumedReset ? ' is-assumed-reset' : '');
                 cell.setAttribute('data-quota-win', bSpec.key);
+                if (bSpec.assumedReset) cell.setAttribute('data-assumed-reset', 'true');
                 if (bSpec.title) cell.title = bSpec.title;
 
                 const head = doc.createElement('span');
