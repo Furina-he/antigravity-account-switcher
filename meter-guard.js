@@ -130,9 +130,6 @@ function buildWindowsTaskXml(wscriptBin, vbsLauncher) {
     <Description>Antigravity Account Switcher lightweight post-update auto-recovery</Description>
   </RegistrationInfo>
   <Triggers>
-    <LogonTrigger>
-      <Enabled>true</Enabled>
-    </LogonTrigger>
     <TimeTrigger>
       <Repetition>
         <Interval>PT${CHECK_INTERVAL_MINUTES}M</Interval>
@@ -142,12 +139,6 @@ function buildWindowsTaskXml(wscriptBin, vbsLauncher) {
       <Enabled>true</Enabled>
     </TimeTrigger>
   </Triggers>
-  <Principals>
-    <Principal id="Author">
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
-    </Principal>
-  </Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
