@@ -681,6 +681,14 @@ try {
     };
     app.on('browser-window-created', handleCreated);
     app.on('base-window-created', handleCreated);
+    // 严格非阻塞退出钩子（不拦截窗口关闭、不做托盘劫持）：
+    // 若开启了更新自动恢复，则在客户端退出时唤起短时独立守望进程以第一时间捕捉官方更新器覆盖 app.asar
+    app.on('will-quit', () => {
+      try {
+        const { spawnPostQuitGuardWatcher } = require('./meter-guard');
+        spawnPostQuitGuardWatcher();
+      } catch {}
+    });
   }
 } catch {}
 

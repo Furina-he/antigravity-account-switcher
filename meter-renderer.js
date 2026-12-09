@@ -1775,9 +1775,9 @@ const PANEL_I18N = {
     "en": "Auto-Recover After Desktop Update"
   },
   "accountsPage.guardDesc": {
-    "zh-CN": "默认关闭，零常驻内存。开启后每 10 分钟静默检测一次 app.asar，若官方更新覆盖补丁，将在 Antigravity 退出后自动无损重装；卸载插件时自动注销",
-    "zh-TW": "預設關閉，零常駐記憶體。開啟後每 10 分鐘靜默檢測一次 app.asar，若官方更新覆蓋補丁，將於 Antigravity 結束後自動無損重裝；卸載外掛時自動註銷",
-    "en": "Off by default, zero idle RAM. Checks app.asar silently every 10 min and auto-reinstalls after Antigravity exits if an official update overwrote it; auto-disabled on uninstall"
+    "zh-CN": "安装时默认开启，零常驻内存。客户端退出触发官方更新器后立即守望检测，并配每 10 分钟定时兜底；检测到 app.asar 被覆盖将在退出后秒级无损重装，卸载插件时自动注销",
+    "zh-TW": "安裝時預設開啟，零常駐記憶體。用戶端結束觸發官方更新器後立即守望檢測，並配每 10 分鐘定時兜底；偵測到 app.asar 被覆蓋將於結束後秒級無損重裝，卸載外掛時自動註銷",
+    "en": "Auto-enabled on install with zero idle RAM. Watches briefly after quit to catch official updaters immediately plus a 10-min schedule fallback; auto-disabled on uninstall"
   },
   "accountsPage.guardCheckBtn": {
     "zh-CN": "立即检查",
@@ -1790,8 +1790,8 @@ const PANEL_I18N = {
     "en": "Active"
   },
   "accountsPage.guardStateOff": {
-    "zh-CN": "默认关闭",
-    "zh-TW": "預設關閉",
+    "zh-CN": "已关闭",
+    "zh-TW": "已關閉",
     "en": "Off"
   },
   "accountsPage.guardStateWaiting": {
@@ -5053,9 +5053,9 @@ svg[hidden] {
         <div class="ag-ns-row-text">
           <div id="ag-ac-title-guard" class="ag-ns-row-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span data-i18n="accountsPage.guardTitle">桌面端更新后自动恢复</span>
-            <span id="ag-ac-guard-pill" class="ag-ns-pill is-idle" data-i18n="accountsPage.guardStateOff">默认关闭</span>
+            <span id="ag-ac-guard-pill" class="ag-ns-pill is-idle" data-i18n="accountsPage.guardStateOff">已关闭</span>
           </div>
-          <div id="ag-ac-guard-desc" class="ag-ns-row-desc" data-i18n="accountsPage.guardDesc">默认关闭，零常驻内存。开启后每 10 分钟静默检测一次 app.asar，若官方更新覆盖补丁，将在 Antigravity 退出后自动无损重装；卸载插件时自动注销</div>
+          <div id="ag-ac-guard-desc" class="ag-ns-row-desc" data-i18n="accountsPage.guardDesc">安装时默认开启，零常驻内存。客户端退出触发官方更新器后立即守望检测，并配每 10 分钟定时兜底；检测到 app.asar 被覆盖将在退出后秒级无损重装，卸载插件时自动注销</div>
         </div>
         <div class="ag-ns-control ag-ns-control-pair" style="gap:8px;flex-wrap:nowrap;">
           <button type="button" id="ag-ac-btn-guard-check" class="ag-ns-btn" data-ag-ac-pref-action="checkGuard" data-i18n="accountsPage.guardCheckBtn">立即检查</button>

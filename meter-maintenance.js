@@ -616,10 +616,12 @@ function relaunchHost() {
         try {
           const guardMod = path.join(CFG.sourceDir, 'meter-guard.js');
           if (fs.existsSync(guardMod)) {
-            require(guardMod).refreshGuardRuntimeIfEnabled({
-              stateDir: CFG.stateDir,
-              sourceDir: CFG.sourceDir
-            });
+            const gm = require(guardMod);
+            if (typeof gm.ensureAutoGuardOnInstall === 'function') {
+              gm.ensureAutoGuardOnInstall({ stateDir: CFG.stateDir, asarPath: CFG.asarPath, sourceDir: CFG.sourceDir });
+            } else if (typeof gm.refreshGuardRuntimeIfEnabled === 'function') {
+              gm.refreshGuardRuntimeIfEnabled({ stateDir: CFG.stateDir, sourceDir: CFG.sourceDir });
+            }
           }
         } catch {}
         writeResult({
@@ -635,7 +637,7 @@ function relaunchHost() {
       try {
         const guardMod = path.join(CFG.sourceDir, 'meter-guard.js');
         if (fs.existsSync(guardMod)) {
-          require(guardMod).disableAutoGuard({ stateDir: CFG.stateDir });
+          require(guardMod).disableAutoGuard({ stateDir: CFG.stateDir, fromUninstall: true });
         }
       } catch {}
       const { restore } = require(path.join(CFG.sourceDir, 'restore.js'));

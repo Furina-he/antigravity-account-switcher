@@ -630,17 +630,23 @@ async function install(options = {}) {
         fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
         committed = true;
 
-        if (!options.skipGuardRefresh) {
+        let guardResult = null;
+        if (!options.skipGuardRefresh && !options.noGuard) {
           try {
-            const { refreshGuardRuntimeIfEnabled } = require('./meter-guard');
-            refreshGuardRuntimeIfEnabled({ stateDir, sourceDir: __dirname });
+            const { ensureAutoGuardOnInstall } = require('./meter-guard');
+            guardResult = ensureAutoGuardOnInstall({
+              stateDir,
+              asarPath: installed,
+              sourceDir: __dirname,
+              ...(options.guardOptions || {})
+            });
           } catch {}
         }
 
         const hotInjectReport = options.skipHotInject
           ? { ok: false, reason: 'skipped' }
           : await tryHotInjectDetailed(options.hotInjectOptions || {});
-        return { ...manifest, liveInjected: hotInjectReport.ok, hotInjectReport };
+        return { ...manifest, guardResult, liveInjected: hotInjectReport.ok, hotInjectReport };
       } catch (err) {
         if (!committed && fs.existsSync(snapshotFile)) {
           try {

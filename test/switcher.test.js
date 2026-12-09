@@ -66,7 +66,9 @@ const {
   getGuardStatus,
   enableAutoGuard,
   disableAutoGuard,
-  runGuardOnce
+  runGuardOnce,
+  runPostQuitWatch,
+  spawnPostQuitGuardWatcher
 } = require('../meter-guard');
 const { parseCliArgs } = require('../cli');
 const { createLiveRequestHandler } = require('../live-host');
@@ -1491,14 +1493,24 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
       const cleanCopy = path.join(dir, 'official-update-v235.asar');
       fs.copyFileSync(asarPath, cleanCopy);
 
-      // 1. Initial install -> guard is OFF by default
-      await install({ path: asarPath, skipHotInject: true });
+      // 1. Fresh install automatically enables guard by default (zero manual toggle required)
+      await install({ path: asarPath, skipHotInject: true, guardOptions: { platform: 'win32', execFn: mockExec } });
       const initSt = getGuardStatus({ stateDir, asarPath, platform: 'win32', execFn: mockExec });
-      assert.equal(initSt.enabled, false);
-      assert.equal(initSt.registered, false);
+      assert.equal(initSt.enabled, true, 'fresh install should auto-enable lightweight guard by default');
+      assert.equal(initSt.registered, true);
       assert.equal(initSt.diskPatched, true);
+      assert.equal(mockTaskRegistered, true);
 
-      // 2. Enable opt-in guard -> syncs runtime snapshot & registers mock scheduled task
+      // 1b. Explicit user disable is respected across subsequent installs
+      const userDis = disableAutoGuard({ stateDir, platform: 'win32', execFn: mockExec });
+      assert.equal(userDis.ok, true);
+      assert.equal(mockTaskRegistered, false);
+      await install({ path: asarPath, skipHotInject: true, guardOptions: { platform: 'win32', execFn: mockExec } });
+      const afterReinstallSt = getGuardStatus({ stateDir, asarPath, platform: 'win32', execFn: mockExec });
+      assert.equal(afterReinstallSt.enabled, false, 'explicitly disabled guard must stay off on subsequent installs');
+      assert.equal(mockTaskRegistered, false);
+
+      // 2. Re-enable guard -> syncs runtime snapshot & registers mock scheduled task
       const enRes = enableAutoGuard({
         stateDir,
         asarPath,
@@ -1520,17 +1532,35 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
       assert.equal(vbsRaw[0], 0xFF, 'Windows VBS launcher should start with UTF-16 LE BOM for non-ASCII usernames');
       assert.equal(vbsRaw[1], 0xFE);
 
+      // 2b. will-quit watcher spawns detached --post-quit runner when enabled
+      const spawned = [];
+      const spawnRes = spawnPostQuitGuardWatcher({
+        stateDir,
+        spawnFn: (bin, args) => { spawned.push({ bin, args }); return { pid: 99999, unref() {} }; }
+      });
+      assert.equal(spawnRes.ok, true);
+      assert.equal(spawnRes.spawned, true);
+      assert.equal(spawned.length, 1);
+      assert.equal(spawned[0].args.includes('--post-quit'), true);
+
       // 3. Fast path on healthy patched ASAR
       const healthyRes = await runGuardOnce({ stateDir, asarPath, stabilityMs: 0, waitOnLockMs: 0 });
       assert.equal(healthyRes.ok, true);
       assert.equal(healthyRes.action, 'healthy');
 
-      // 4. Simulate official Antigravity update overwriting app.asar with clean unpatched archive
+      // 4. Simulate official Antigravity update overwriting app.asar -> caught by runPostQuitWatch immediately
       fs.copyFileSync(cleanCopy, asarPath);
       invalidateDiskModulesCache();
       assert.equal(inspectDiskModules(asarPath).meterReady, false);
 
-      const recRes = await runGuardOnce({ stateDir, asarPath, stabilityMs: 0, waitOnLockMs: 0 });
+      const recRes = await runPostQuitWatch({
+        stateDir,
+        asarPath,
+        watchWindowMs: 100,
+        checkIntervalMs: 10,
+        stabilityMs: 0,
+        waitOnLockMs: 0
+      });
       assert.equal(recRes.ok, true);
       assert.equal(recRes.action, 'recovered');
       invalidateDiskModulesCache();
@@ -1561,7 +1591,11 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
       invalidateDiskModulesCache();
       assert.equal(inspectDiskModules(asarPath).meterReady, false);
 
-      // 7. Manual disableAutoGuard is idempotent
+      // 7. Reinstalling after uninstall auto-enables guard again (uninstall clears explicitlyDisabled)
+      await install({ path: asarPath, skipHotInject: true, guardOptions: { platform: 'win32', execFn: mockExec } });
+      assert.equal(getGuardStatus({ stateDir, asarPath, platform: 'win32', execFn: mockExec }).enabled, true);
+
+      // 8. Manual disableAutoGuard is idempotent
       const disRes = disableAutoGuard({ stateDir, platform: 'win32', execFn: mockExec });
       assert.equal(disRes.ok, true);
       assert.equal(disRes.enabled, false);

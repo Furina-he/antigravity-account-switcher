@@ -33,7 +33,7 @@ const { parseAndValidateProxyUrl, redactProxyUrl } = require('./meter-proxy');
 const { discoverDaemonHubOrigins, getSharedAccountsManager } = require('./meter-accounts');
 
 const CLI_VALUE_FLAGS = new Set(['--path', '--backup', '--port']);
-const CLI_BOOLEAN_FLAGS = new Set(['--force', '--previous', '--in-place', '--json', '--local']);
+const CLI_BOOLEAN_FLAGS = new Set(['--force', '--previous', '--in-place', '--json', '--local', '--no-guard']);
 const CLI_KNOWN_COMMANDS = new Set([
   'install',
   'update',
@@ -376,6 +376,7 @@ async function main() {
         path: customPath,
         backup: customBackup,
         force: isForce,
+        noGuard: args.includes('--no-guard'),
         hotInjectOptions: {
           ...cdpOptions,
           liveInfo: bridgePrep.liveInfo || null,
@@ -393,6 +394,7 @@ async function main() {
       console.log(`   - 目标文件: ${manifest.installed}`);
       console.log(`   - 客户端汉化: ${cfg.modules.chinese.enabled ? '已开启' : '默认关闭（可在左下角账号面板设置中开启）'}`);
       console.log(`   - 免 TUN 代理: ${cfg.modules.proxy.enabled ? `已开启 (${redactProxyUrl(cfg.modules.proxy.proxyUrl)})` : '默认关闭'}`);
+      console.log(`   - 更新自动恢复: ${manifest.guardResult?.enabled ? '已自动开启（退出自动检测 + 每 10 分钟兜底，零常驻内存）' : (manifest.guardResult?.reason === 'explicitly_disabled' ? '已保持关闭（遵循此前手动关闭设置）' : '未开启')}`);
       console.log(`   - 生效方式: ${manifest.liveInjected ? '已热挂载到运行窗口（建议完全重启客户端以加载最新主进程 IPC）' : '请完全重启 Antigravity 客户端生效'}`);
       return;
     }
@@ -442,7 +444,12 @@ async function main() {
       try {
         const guardMod = path.join(prep.sourceDir, 'meter-guard.js');
         if (fs.existsSync(guardMod)) {
-          require(guardMod).refreshGuardRuntimeIfEnabled({ sourceDir: prep.sourceDir });
+          const gm = require(guardMod);
+          if (typeof gm.ensureAutoGuardOnInstall === 'function') {
+            gm.ensureAutoGuardOnInstall({ sourceDir: prep.sourceDir, asarPath: res.installed });
+          } else if (typeof gm.refreshGuardRuntimeIfEnabled === 'function') {
+            gm.refreshGuardRuntimeIfEnabled({ sourceDir: prep.sourceDir });
+          }
         }
       } catch {}
       console.log(`✅ 一键更新完成 (${prep.sourceKind === 'github' && prep.commitShortSha ? `GitHub ${prep.commitShortSha}` : '本地源码'}): ${res.installed}`);

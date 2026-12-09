@@ -4,21 +4,23 @@
  * Antigravity Account Switcher — 轻量级桌面端更新自动恢复模块 (meter-guard.js)
  *
  * 设计原则：
- * - 默认关闭（opt-in），仅在用户显式开启时注册系统级轻量定时检查（每 10 分钟，无常驻内存占用）。
- * - 常规检查若检测到 app.asar 补丁完好，约 15ms 内直接退出；零磁盘写入、零网络请求。
+ * - 安装/更新插件时默认自动开启（可随时在设置页或 CLI 关闭，零常驻内存占用；若用户手动关闭过，后续更新尊重关闭状态）。
+ * - 双重轻量触发：
+ *   1) 客户端退出钩子（will-quit → --post-quit）：Antigravity 退出触发官方更新器覆盖 app.asar 后，短时守望 30~90 秒即可立即捕获并重装；
+ *   2) 系统级轻量定时兜底（每 10 分钟，零常驻内存）：补丁完好时约 15ms 直接退出，零网络请求、近零磁盘写入。
  * - 检测到官方客户端升级覆盖 app.asar 后：
  *   1) 若文件未锁定且 1.5 秒防抖内大小/mtime 稳定，立即从 guard/runtime 静默重装；
- *   2) 若客户端正运行导致文件锁定，单实例静默等待至客户端退出释放文件锁后自动重装（绝不强杀客户端）。
+ *   2) 若客户端正运行导致文件锁定，单实例静默等待至客户端退出释放文件锁后 ~2 秒内自动重装（绝不强杀客户端）。
  * - 卸载插件（restore / 一键卸载）时自动停用并注销系统定时任务，防止卸载后被自动装回。
  */
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const { getStateDir, findAsarPath, isIsolatedTestPath } = require('./asar-engine');
-const { inspectDiskModules } = require('./modules-config');
+const { inspectDiskModules, invalidateDiskModulesCache } = require('./modules-config');
 const { safeWriteJsonSync } = require('./meter-storage');
 const { resolveSystemNodeBinary, REQUIRED_PACKAGE_FILES } = require('./meter-maintenance');
 
@@ -149,13 +151,15 @@ function buildMacOsLaunchAgentPlist(nodeBin, runnerScript, stateDir) {
 function buildGuardRunnerScript(runtimeDir, stateDir) {
   return `'use strict';
 process.noAsar = true;
-const path = require('path');
-const { runGuardOnce } = require(${JSON.stringify(path.join(runtimeDir, 'meter-guard.js'))});
-runGuardOnce({
+const { runGuardOnce, runPostQuitWatch } = require(${JSON.stringify(path.join(runtimeDir, 'meter-guard.js'))});
+const isPostQuit = process.argv.includes('--post-quit');
+const opts = {
   stateDir: ${JSON.stringify(stateDir)},
   runtimeDir: ${JSON.stringify(runtimeDir)},
-  waitOnLockMs: ${Math.max(1000, (CHECK_INTERVAL_MINUTES - 1) * 60 * 1000)}
-}).catch(() => {});
+  waitOnLockMs: ${Math.max(1000, (CHECK_INTERVAL_MINUTES - 1) * 60 * 1000)},
+  pollIntervalMs: 1500
+};
+(isPostQuit ? runPostQuitWatch(opts) : runGuardOnce(opts)).catch(() => {});
 `;
 }
 
@@ -348,6 +352,7 @@ function getGuardStatus(options = {}) {
   let diskPatched = null;
   if (asarPath && fs.existsSync(asarPath)) {
     try {
+      invalidateDiskModulesCache();
       diskPatched = Boolean(inspectDiskModules(asarPath).meterReady);
     } catch {
       diskPatched = null;
@@ -388,6 +393,7 @@ function enableAutoGuard(options = {}) {
 
   writeGuardState(stateDir, {
     enabled: true,
+    explicitlyDisabled: false,
     asarPath,
     status: 'watching',
     intervalMinutes: CHECK_INTERVAL_MINUTES,
@@ -398,7 +404,7 @@ function enableAutoGuard(options = {}) {
     ok: true,
     enabled: true,
     registered: true,
-    message: `已开启轻量自动恢复（每 ${CHECK_INTERVAL_MINUTES} 分钟静默检测一次，无常驻内存占用）`,
+    message: `已开启轻量自动恢复（客户端退出自动检测 + 每 ${CHECK_INTERVAL_MINUTES} 分钟定时兜底，无常驻内存占用）`,
     guard: getGuardStatus({ ...options, stateDir, asarPath })
   };
 }
@@ -419,6 +425,7 @@ function disableAutoGuard(options = {}) {
 
   writeGuardState(stateDir, {
     enabled: false,
+    explicitlyDisabled: options.fromUninstall === true ? false : true,
     status: 'disabled',
     lastError: null
   });
@@ -437,6 +444,129 @@ function refreshGuardRuntimeIfEnabled(options = {}) {
   const saved = readGuardState(stateDir);
   if (!saved.enabled) return { ok: true, skipped: true };
   return syncGuardRuntimeSnapshot({ ...options, stateDir });
+}
+
+function ensureAutoGuardOnInstall(options = {}) {
+  const stateDir = options.stateDir || getStateDir();
+  const saved = readGuardState(stateDir);
+  if (saved.explicitlyDisabled === true) {
+    return { ok: true, skipped: true, reason: 'explicitly_disabled' };
+  }
+  const platform = options.platform || process.platform;
+  if (platform !== 'win32' && platform !== 'darwin') {
+    return { ok: true, skipped: true, reason: 'unsupported_platform' };
+  }
+  if (saved.enabled === true) {
+    const syncRes = syncGuardRuntimeSnapshot({ ...options, stateDir });
+    if (!syncRes.ok) return syncRes;
+    const sched = getScheduledTaskStatus({ ...options, stateDir });
+    if (!sched.registered && isOsRegistrationAllowed({ ...options, stateDir })) {
+      return registerOsSchedule({ ...options, stateDir });
+    }
+    return { ok: true, enabled: true, refreshed: true };
+  }
+  return enableAutoGuard({ ...options, stateDir });
+}
+
+function hasPendingAntigravityInstaller(options = {}) {
+  try {
+    if ((options.platform || process.platform) !== 'win32') return false;
+    const localApp = options.localAppData || process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    const pendingDir = path.join(localApp, 'antigravity-updater', 'pending');
+    if (!fs.existsSync(pendingDir)) return false;
+    const files = fs.readdirSync(pendingDir);
+    return files.some((f) => /\.(exe|msi|nupkg|tmp)$/i.test(f));
+  } catch {
+    return false;
+  }
+}
+
+function hasRecentPendingMaintenance(stateDir) {
+  try {
+    const rec = readJsonSafe(path.join(stateDir, 'last-maintenance.json'), null);
+    if (!rec || rec.pending !== true) return false;
+    const ts = rec.scheduledAt ? Date.parse(rec.scheduledAt) : 0;
+    return Number.isFinite(ts) && (Date.now() - ts) < 2 * 60 * 1000;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Antigravity 退出（will-quit）后短时守望：
+ * 若官方更新器（NSIS/Squirrel）在退出后的 30~90 秒内覆盖了 app.asar，立即触发自动恢复，无需干等 10 分钟定时任务。
+ */
+async function runPostQuitWatch(options = {}) {
+  const stateDir = options.stateDir || getStateDir();
+  const saved = readGuardState(stateDir);
+  if (!options.force && saved.enabled !== true) {
+    return { ok: true, action: 'skipped_disabled' };
+  }
+  if (hasRecentPendingMaintenance(stateDir)) {
+    return { ok: true, action: 'skipped_pending_maintenance' };
+  }
+  const installInfo = readJsonSafe(path.join(stateDir, 'installation.json'), null);
+  const asarPath = options.asarPath || saved.asarPath || installInfo?.installed || findAsarPath();
+  if (!asarPath || !fs.existsSync(asarPath)) {
+    return { ok: false, action: 'missing_asar', error: '未找到 app.asar' };
+  }
+
+  const checkIntervalMs = Number(options.checkIntervalMs) > 0 ? Number(options.checkIntervalMs) : 2000;
+  const defaultWatchMs = hasPendingAntigravityInstaller(options) ? 90000 : 30000;
+  const watchWindowMs = Number.isFinite(Number(options.watchWindowMs)) ? Number(options.watchWindowMs) : defaultWatchMs;
+  const deadline = Date.now() + Math.max(0, watchWindowMs);
+
+  while (true) {
+    if (!options.force && readGuardState(stateDir).enabled !== true) {
+      return { ok: true, action: 'cancelled_disabled' };
+    }
+    if (hasRecentPendingMaintenance(stateDir)) {
+      return { ok: true, action: 'skipped_pending_maintenance' };
+    }
+    let meterReady = false;
+    try {
+      invalidateDiskModulesCache();
+      meterReady = Boolean(inspectDiskModules(asarPath).meterReady);
+    } catch {
+      meterReady = false;
+    }
+    if (!meterReady) {
+      return runGuardOnce({ ...options, stateDir, asarPath });
+    }
+    if (Date.now() >= deadline) {
+      return { ok: true, action: 'healthy_post_quit', message: '客户端退出后补丁完好，守望已结束' };
+    }
+    await sleep(checkIntervalMs);
+  }
+}
+
+function spawnPostQuitGuardWatcher(options = {}) {
+  try {
+    const stateDir = options.stateDir || getStateDir();
+    const saved = readGuardState(stateDir);
+    if (saved.enabled !== true) return { ok: true, skipped: true, reason: 'disabled' };
+    if (hasRecentPendingMaintenance(stateDir)) return { ok: true, skipped: true, reason: 'pending_maintenance' };
+    const paths = getGuardPaths(stateDir);
+    if (!fs.existsSync(paths.runnerScript)) return { ok: false, skipped: true, reason: 'missing_runner' };
+    const nodeBin = resolveSystemNodeBinary(options);
+    if (!nodeBin) return { ok: false, skipped: true, reason: 'missing_node' };
+    if (!isOsRegistrationAllowed({ ...options, stateDir }) && typeof options.spawnFn !== 'function') {
+      return { ok: true, skipped: true, reason: 'test_mode' };
+    }
+    const env = { ...process.env, AG_METER_STATE_DIR: stateDir };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const spawnImpl = typeof options.spawnFn === 'function' ? options.spawnFn : spawn;
+    const child = spawnImpl(nodeBin, [paths.runnerScript, '--post-quit'], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env
+    });
+    if (child && typeof child.unref === 'function') child.unref();
+    return { ok: true, spawned: true, pid: child?.pid || null };
+  } catch (e) {
+    return { ok: false, error: e?.message || String(e) };
+  }
 }
 
 function acquireGuardLock(lockFile) {
@@ -498,6 +628,7 @@ async function runGuardOnce(options = {}) {
   // 快路径：检查补丁是否完好（绝不写磁盘）
   let meterReady = false;
   try {
+    invalidateDiskModulesCache();
     meterReady = Boolean(inspectDiskModules(asarPath).meterReady);
   } catch {
     meterReady = false;
@@ -534,7 +665,7 @@ async function runGuardOnce(options = {}) {
     }
 
     const waitOnLockMs = Number.isFinite(Number(options.waitOnLockMs)) ? Number(options.waitOnLockMs) : 0;
-    const pollIntervalMs = Number(options.pollIntervalMs) > 0 ? Number(options.pollIntervalMs) : 3000;
+    const pollIntervalMs = Number(options.pollIntervalMs) > 0 ? Number(options.pollIntervalMs) : 1500;
     const stabilityMs = Number.isFinite(Number(options.stabilityMs)) ? Number(options.stabilityMs) : 1500;
 
     if (!canWriteFile(asarPath)) {
@@ -576,6 +707,7 @@ async function runGuardOnce(options = {}) {
     }
 
     // 二次确认未被其他进程抢先恢复
+    invalidateDiskModulesCache();
     if (Boolean(inspectDiskModules(asarPath).meterReady)) {
       writeGuardState(stateDir, { lastCheckAt: new Date().toISOString(), status: 'healthy', lastError: null });
       return { ok: true, action: 'healthy', message: '插件补丁已就绪' };
@@ -632,5 +764,9 @@ module.exports = {
   enableAutoGuard,
   disableAutoGuard,
   refreshGuardRuntimeIfEnabled,
-  runGuardOnce
+  ensureAutoGuardOnInstall,
+  hasPendingAntigravityInstaller,
+  runGuardOnce,
+  runPostQuitWatch,
+  spawnPostQuitGuardWatcher
 };

@@ -140,7 +140,7 @@ async function restore(options = {}) {
     if (options.keepGuard !== true) {
       try {
         const { disableAutoGuard } = require('./meter-guard');
-        disableAutoGuard({ stateDir: getStateDir(), ...(options.guardOptions || {}) });
+        disableAutoGuard({ stateDir: getStateDir(), fromUninstall: true, ...(options.guardOptions || {}) });
       } catch {}
     }
 
