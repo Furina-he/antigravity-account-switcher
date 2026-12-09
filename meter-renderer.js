@@ -10288,25 +10288,83 @@ function createSidebarAccountController(deps = {}) {
     };
   }
 
-  function resolveCompactQuotaHint(acc) {
-    if (!acc) return { text: '', pct: null, tone: 'muted' };
-    if (acc.suspended) return { text: t('accountsPage.statusSuspended'), pct: null, tone: 'danger' };
-    if (acc.authInvalid) return { text: t('accounts.reauthRequired'), pct: null, tone: 'warn' };
-    const pools = Array.isArray(acc.quotaSnapshot?.pools) ? acc.quotaSnapshot.pools : [];
+  function resolveCompactQuotaHint(acc, liveQuotaView = null) {
+    if (!acc) return { text: '', pct: null, pct5h: null, pctWeekly: null, tone: 'muted', bars: [] };
+    if (acc.suspended) return { text: t('accountsPage.statusSuspended'), pct: null, pct5h: null, pctWeekly: null, tone: 'danger', bars: [] };
+    if (acc.authInvalid) return { text: t('accounts.reauthRequired'), pct: null, pct5h: null, pctWeekly: null, tone: 'warn', bars: [] };
+    const livePools = Array.isArray(liveQuotaView?.pools) ? liveQuotaView.pools.filter(Boolean) : [];
+    const accPools = Array.isArray(acc.quotaSnapshot?.pools) ? acc.quotaSnapshot.pools.filter(Boolean) : [];
+    const pools = livePools.length > 0 ? livePools : accPools;
     const main = pools.find((p) => p?.poolKey === 'shared_gemini_main') || pools[0] || null;
-    if (!main) return { text: t('accountsPage.quotaUnsynced'), pct: null, tone: 'muted' };
+    if (!main) return { text: t('accountsPage.quotaUnsynced'), pct: null, pct5h: null, pctWeekly: null, tone: 'muted', bars: [] };
+
     const buckets = Array.isArray(main.buckets) ? main.buckets.filter(Boolean) : [];
-    const b5h = buckets.find((b) => b.windowKey === '5h' || b.windowShort === '5h') || null;
-    const b7d = buckets.find((b) => b.windowKey === 'weekly' || b.windowShort === '7d') || null;
-    const picked = b5h || b7d || buckets[0] || null;
-    const winTag = b5h ? '5H' : (b7d ? '7D' : '5H');
-    const rawFrac = picked?.remainingFraction ?? main.remainingFraction;
-    if (rawFrac === null || rawFrac === undefined || !Number.isFinite(Number(rawFrac))) {
-      return { text: t('accountsPage.quotaUnknown'), pct: null, tone: 'muted' };
+    const is5h = (b) => {
+      const wk = String(b?.windowKey || '').toLowerCase();
+      const ws = String(b?.windowShort || '').toLowerCase();
+      const bid = String(b?.bucketId || '').toLowerCase();
+      return wk === '5h' || ws === '5h' || bid.includes('5h');
+    };
+    const isWeekly = (b) => {
+      const wk = String(b?.windowKey || '').toLowerCase();
+      const ws = String(b?.windowShort || '').toLowerCase();
+      const bid = String(b?.bucketId || '').toLowerCase();
+      return wk === 'weekly' || ws === '7d' || bid.includes('weekly') || bid.includes('7d');
+    };
+    const b5h = buckets.find(is5h) || null;
+    const b7d = buckets.find(isWeekly) || null;
+    const parseBucketPct = (bucket, fallbackFrac = null) => {
+      const raw = bucket?.remainingFraction ?? fallbackFrac;
+      if (raw === null || raw === undefined || !Number.isFinite(Number(raw))) return null;
+      return Math.max(0, Math.min(100, Math.round(Number(raw) * 100)));
+    };
+    const toneFor = (pct) => (pct === null ? 'muted' : (pct <= 15 ? 'danger' : (pct <= 40 ? 'warn' : 'ok')));
+
+    let pct5h = parseBucketPct(b5h);
+    let pctWeekly = parseBucketPct(b7d);
+    if (pct5h === null && pctWeekly === null) {
+      const fallbackPct = parseBucketPct(buckets[0] || null, main.remainingFraction);
+      if (fallbackPct === null) {
+        return { text: t('accountsPage.quotaUnknown'), pct: null, pct5h: null, pctWeekly: null, tone: 'muted', bars: [] };
+      }
+      pct5h = fallbackPct;
     }
-    const pct = Math.max(0, Math.min(100, Math.round(Number(rawFrac) * 100)));
-    const tone = pct <= 15 ? 'danger' : (pct <= 40 ? 'warn' : 'ok');
-    return { text: `${winTag} ${pct}%`, pct, tone };
+
+    const qStr = getQuotaUiStrings(lastLang);
+    const label5h = lastLang === 'en' ? '5H' : (lastLang === 'zh-TW' ? '5小時' : '5小时');
+    const labelWeekly = lastLang === 'en' ? '7D' : (lastLang === 'zh-TW' ? '週額度' : '周额度');
+    const bars = [
+      {
+        key: '5h',
+        label: label5h,
+        pct: pct5h,
+        hasVal: pct5h !== null,
+        valText: pct5h !== null ? `${pct5h}%` : '--',
+        tone: toneFor(pct5h),
+        title: qStr.tipFmt(qStr.arc5hLabel, pct5h)
+      },
+      {
+        key: 'weekly',
+        label: labelWeekly,
+        pct: pctWeekly,
+        hasVal: pctWeekly !== null,
+        valText: pctWeekly !== null ? `${pctWeekly}%` : '--',
+        tone: toneFor(pctWeekly),
+        title: qStr.tipFmt(qStr.arcWeeklyLabel, pctWeekly)
+      }
+    ];
+    const primaryPct = pct5h !== null ? pct5h : pctWeekly;
+    const summaryParts = [];
+    if (pct5h !== null) summaryParts.push(`5H ${pct5h}%`);
+    if (pctWeekly !== null) summaryParts.push(`7D ${pctWeekly}%`);
+    return {
+      text: summaryParts.join(' · ') || t('accountsPage.quotaUnknown'),
+      pct: primaryPct,
+      pct5h,
+      pctWeekly,
+      tone: toneFor(primaryPct),
+      bars
+    };
   }
 
   function createTickSVG(doc, animate) {
@@ -11043,7 +11101,7 @@ function createSidebarAccountController(deps = {}) {
 /* 2. 毛玻璃上拉菜单弹簧展开 / 收起 */
 .sa-popover {
   position: fixed;
-  width: 274px;
+  width: 288px;
   max-width: calc(100vw - 16px);
   border-radius: 12px;
   background: var(--sa-pop-glass);
@@ -11134,7 +11192,7 @@ function createSidebarAccountController(deps = {}) {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 244px;
+  max-height: 288px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -11222,10 +11280,36 @@ function createSidebarAccountController(deps = {}) {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 1px;
+  margin-top: 2px;
+}
+.sa-opt-quota-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 3px;
+  width: 100%;
+}
+.sa-opt-qcell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.sa-opt-qhead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  line-height: 1.15;
+}
+.sa-opt-qlbl {
+  font-size: 9.5px;
+  color: var(--sa-text-muted);
+  white-space: nowrap;
 }
 .sa-opt-bar {
-  width: 44px;
+  display: block;
+  width: 100%;
   height: 4px;
   border-radius: 999px;
   background: var(--sa-track);
@@ -11233,20 +11317,26 @@ function createSidebarAccountController(deps = {}) {
   flex-shrink: 0;
 }
 .sa-opt-fill {
+  display: block;
   height: 100%;
   border-radius: 999px;
   background: var(--sa-ok);
+  transition: width 220ms ease;
 }
 .sa-opt-fill[data-tone="warn"] { background: var(--sa-warn); }
 .sa-opt-fill[data-tone="danger"] { background: var(--sa-danger); }
+.sa-opt-fill[data-tone="muted"] { background: var(--sa-text-muted); opacity: 0.35; }
 .sa-opt-qtext {
-  font-size: 10.5px;
+  font-size: 10px;
+  font-weight: 600;
   color: var(--sa-text-sec);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.sa-opt-qtext[data-tone="ok"] { color: var(--sa-ok); }
 .sa-opt-qtext[data-tone="danger"] { color: var(--sa-danger); }
 .sa-opt-qtext[data-tone="warn"] { color: var(--sa-warn); }
+.sa-opt-qtext[data-tone="muted"] { color: var(--sa-text-muted); font-weight: 500; }
 .sa-opt-check {
   width: 16px;
   height: 16px;
@@ -12190,7 +12280,7 @@ function createSidebarAccountController(deps = {}) {
         dualQuota.credits ? `${dualQuota.credits.remaining}:${dualQuota.credits.unit}` : ''
       ],
       active: activeAcc ? [activeAcc.accountId || activeAcc.email, activeAcc.name, activeAcc.email, activeAcc.maskedEmail, activeAcc.planLabel || activeAcc.tierName, activeAcc.profilePictureUrl ? activeAcc.profilePictureUrl.slice(0, 48) : '', activeAcc.suspended, activeAcc.authInvalid] : null,
-      list: accounts.map((a) => [a.accountId || a.email, a.isActive, a.name, a.email, a.maskedEmail, a.planLabel || a.tierName, a.profilePictureUrl ? a.profilePictureUrl.slice(0, 48) : '', a.suspended, a.authInvalid, a.lastQuotaUpdatedAtMs, resolveCompactQuotaHint(a).text])
+      list: accounts.map((a) => [a.accountId || a.email, a.isActive, a.name, a.email, a.maskedEmail, a.planLabel || a.tierName, a.profilePictureUrl ? a.profilePictureUrl.slice(0, 48) : '', a.suspended, a.authInvalid, a.lastQuotaUpdatedAtMs, resolveCompactQuotaHint(a, a?.isActive ? quotaView : null).text])
     });
     if (!force && sig === lastRenderSig) return;
     lastRenderSig = sig;
@@ -12367,7 +12457,7 @@ function createSidebarAccountController(deps = {}) {
         busy,
         emptyTxt: t('sidebarAccount.emptyAccounts'),
         items: accounts.map((acc) => {
-          const qInfo = resolveCompactQuotaHint(acc);
+          const qInfo = resolveCompactQuotaHint(acc, acc?.isActive ? quotaView : null);
           const pInfo = normalizePlanBadge(acc);
           return [
             acc.accountId || acc.email || '',
@@ -12380,7 +12470,8 @@ function createSidebarAccountController(deps = {}) {
             Boolean(acc.hasRefreshToken),
             Boolean(acc.authInvalid),
             acc.profilePictureUrl ? String(acc.profilePictureUrl).slice(0, 48) : '',
-            qInfo.pct,
+            qInfo.pct5h,
+            qInfo.pctWeekly,
             qInfo.tone,
             qInfo.text
           ];
@@ -12444,24 +12535,50 @@ function createSidebarAccountController(deps = {}) {
             em.className = 'sa-opt-email';
             em.textContent = accDispEmail;
 
-            const qInfo = resolveCompactQuotaHint(acc);
-            const qRow = doc.createElement('span');
-            qRow.className = 'sa-opt-quota';
-            if (qInfo.pct !== null) {
-              const bar = doc.createElement('span');
-              bar.className = 'sa-opt-bar';
-              const fill = doc.createElement('span');
-              fill.className = 'sa-opt-fill';
-              fill.setAttribute('data-tone', qInfo.tone);
-              fill.style.width = `${qInfo.pct}%`;
-              bar.appendChild(fill);
-              qRow.appendChild(bar);
+            const qInfo = resolveCompactQuotaHint(acc, acc.isActive ? quotaView : null);
+            let qRow;
+            if (Array.isArray(qInfo.bars) && qInfo.bars.length > 0) {
+              qRow = doc.createElement('span');
+              qRow.className = 'sa-opt-quota-grid';
+              for (const bSpec of qInfo.bars) {
+                const cell = doc.createElement('span');
+                cell.className = 'sa-opt-qcell';
+                cell.setAttribute('data-quota-win', bSpec.key);
+                if (bSpec.title) cell.title = bSpec.title;
+
+                const head = doc.createElement('span');
+                head.className = 'sa-opt-qhead';
+                const lbl = doc.createElement('span');
+                lbl.className = 'sa-opt-qlbl';
+                lbl.textContent = bSpec.label;
+                const val = doc.createElement('span');
+                val.className = 'sa-opt-qtext';
+                val.setAttribute('data-tone', bSpec.tone);
+                val.textContent = bSpec.valText;
+                head.appendChild(lbl);
+                head.appendChild(val);
+
+                const bar = doc.createElement('span');
+                bar.className = 'sa-opt-bar';
+                const fill = doc.createElement('span');
+                fill.className = 'sa-opt-fill';
+                fill.setAttribute('data-tone', bSpec.tone);
+                fill.style.width = bSpec.hasVal ? `${bSpec.pct}%` : '0%';
+                bar.appendChild(fill);
+
+                cell.appendChild(head);
+                cell.appendChild(bar);
+                qRow.appendChild(cell);
+              }
+            } else {
+              qRow = doc.createElement('span');
+              qRow.className = 'sa-opt-quota';
+              const qTxt = doc.createElement('span');
+              qTxt.className = 'sa-opt-qtext';
+              qTxt.setAttribute('data-tone', qInfo.tone);
+              qTxt.textContent = qInfo.text;
+              qRow.appendChild(qTxt);
             }
-            const qTxt = doc.createElement('span');
-            qTxt.className = 'sa-opt-qtext';
-            qTxt.setAttribute('data-tone', qInfo.tone);
-            qTxt.textContent = qInfo.text;
-            qRow.appendChild(qTxt);
 
             info.appendChild(top);
             info.appendChild(em);

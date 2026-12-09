@@ -670,7 +670,7 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
     }
   });
 
-  it('built meter-renderer.js preserves v0.9.9 bottom-left capsule & Settings Accounts tab only', () => {
+  it('built meter-renderer.js preserves v0.9.9 bottom-left capsule & Settings Accounts tab only', async () => {
     const bundle = fs.readFileSync(path.join(rootDir, 'meter-renderer.js'), 'utf8');
     assert.equal(validateSyntax(bundle, 'meter-renderer.js'), true);
     for (const forbidden of [
@@ -1012,7 +1012,31 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
         getPropertyValue: () => ''
       }),
       contextMeterAPI: {
-        getAccountsOverview: async () => ({ ok: true, activeAccountEmail: 'user@example.com', accounts: [] }),
+        getAccountsOverview: async () => ({
+          ok: true,
+          activeAccountEmail: 'user@example.com',
+          accounts: [{
+            accountId: 'a1',
+            email: 'user@example.com',
+            maskedEmail: 'u***@example.com',
+            name: 'Alice',
+            isActive: true,
+            hasRefreshToken: true,
+            tierName: 'Google AI Pro',
+            planLabel: 'Pro',
+            quotaSnapshot: {
+              pools: [{
+                poolKey: 'shared_gemini_main',
+                title: 'Gemini',
+                remainingFraction: 0.65,
+                buckets: [
+                  { windowKey: '5h', windowShort: '5h', remainingFraction: 0.65, percentText: '65%' },
+                  { windowKey: 'weekly', windowShort: '7d', remainingFraction: 0.88, percentText: '88%' }
+                ]
+              }]
+            }
+          }]
+        }),
         accountsAction: async () => ({ ok: true, available: false, count: 0, accounts: [] }),
         getQuota: async () => ({ ok: false }),
         getModulesStatus: async () => ({ ok: true, data: { modules: { meter: { enabled: true, directBackupAccountQuotaQueryEnabled: false }, chinese: { enabled: true, language: 'zh-CN' }, proxy: { enabled: false, proxyUrl: 'http://127.0.0.1:7890' } } }, runtime: {} })
@@ -1056,6 +1080,21 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
     assert.equal(popHost.shadowRoot.getElementById('ag-sa-act-profile'), null, 'removed profile home entry must not exist');
     assert.ok(popHost.shadowRoot.getElementById('ag-sa-act-accounts'), 'open accounts page entry must exist');
     assert.ok(popHost.shadowRoot.getElementById('ag-sa-act-settings'), 'converged native settings entry must exist');
+
+    // Wait for initial overview hydration & verify quick-switcher renders BOTH 5h & weekly progress bars
+    await new Promise(r => setTimeout(r, 20));
+    api.sidebarAccountCtrl.render(true);
+    const popList = popHost.shadowRoot.getElementById('ag-sa-list');
+    const win5h = popList.querySelector('[data-quota-win="5h"]');
+    const win7d = popList.querySelector('[data-quota-win="weekly"]');
+    assert.ok(win5h, 'quick-switcher item must display 5h quota bar');
+    assert.ok(win7d, 'quick-switcher item must display weekly (7d) quota bar');
+    assert.equal(win5h.querySelector('.sa-opt-fill').style.width, '65%');
+    assert.equal(win7d.querySelector('.sa-opt-fill').style.width, '88%');
+    const barCssMatch = bundle.match(/\.sa-opt-bar\s*\{[^}]*\}/);
+    const fillCssMatch = bundle.match(/\.sa-opt-fill\s*\{[^}]*\}/);
+    assert.ok(barCssMatch && barCssMatch[0].includes('display: block'), '.sa-opt-bar must be display:block so bar renders');
+    assert.ok(fillCssMatch && fillCssMatch[0].includes('display: block'), '.sa-opt-fill must be display:block so fill renders');
 
     // 3. Settings modal mounts ONLY 「账号与额度」 tab & purges the 3 extra tabs
     api.hostSettingsCtrl.syncModalMount();
