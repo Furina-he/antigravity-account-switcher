@@ -52,7 +52,8 @@ function getGuardPaths(stateDir = getStateDir()) {
     stateFile: path.join(guardDir, 'guard-state.json'),
     lockFile: path.join(guardDir, 'guard-active.lock'),
     runnerScript: path.join(guardDir, 'guard-runner.js'),
-    vbsLauncher: path.join(guardDir, 'guard-launch.vbs')
+    vbsLauncher: path.join(guardDir, 'guard-launch.vbs'),
+    taskXml: path.join(guardDir, 'guard-task.xml')
   };
 }
 
@@ -115,6 +116,59 @@ function buildWindowsSilentVbs(nodeBin, runnerScript, stateDir) {
     `shell.Run "${escapeVbsString(cmd)}", 0, False`,
     ''
   ].join('\r\n');
+}
+
+function buildWindowsTaskXml(wscriptBin, vbsLauncher) {
+  const esc = (s) => String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  return `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Antigravity Account Switcher lightweight post-update auto-recovery</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+    </LogonTrigger>
+    <TimeTrigger>
+      <Repetition>
+        <Interval>PT${CHECK_INTERVAL_MINUTES}M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+      <StartBoundary>2025-01-01T00:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>true</Hidden>
+    <ExecutionTimeLimit>PT15M</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>${esc(wscriptBin)}</Command>
+      <Arguments>//B &quot;${esc(vbsLauncher)}&quot;</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+`;
 }
 
 function buildMacOsLaunchAgentPlist(nodeBin, runnerScript, stateDir) {
@@ -251,15 +305,25 @@ function registerOsSchedule(options = {}) {
       return { ok: true, registered: true, platform, taskName: WINDOWS_TASK_NAME, simulatedInTest: true };
     }
     const wscript = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wscript.exe');
-    const tr = `"${wscript}" //B "${paths.vbsLauncher}"`;
-    const res = execFn('schtasks.exe', [
+    const xmlText = buildWindowsTaskXml(wscript, paths.vbsLauncher);
+    fs.writeFileSync(paths.taskXml, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from(xmlText, 'utf16le')]));
+    let res = execFn('schtasks.exe', [
       '/Create',
       '/F',
-      '/SC', 'MINUTE',
-      '/MO', String(CHECK_INTERVAL_MINUTES),
       '/TN', WINDOWS_TASK_NAME,
-      '/TR', tr
+      '/XML', paths.taskXml
     ], { timeoutMs: 10000 });
+    if (!res || res.status !== 0) {
+      const tr = `"${wscript}" //B "${paths.vbsLauncher}"`;
+      res = execFn('schtasks.exe', [
+        '/Create',
+        '/F',
+        '/SC', 'MINUTE',
+        '/MO', String(CHECK_INTERVAL_MINUTES),
+        '/TN', WINDOWS_TASK_NAME,
+        '/TR', tr
+      ], { timeoutMs: 10000 });
+    }
     if (!res || res.status !== 0) {
       return {
         ok: false,
@@ -301,6 +365,7 @@ function unregisterOsSchedule(options = {}) {
       } catch { }
     }
     try { if (fs.existsSync(paths.vbsLauncher)) fs.unlinkSync(paths.vbsLauncher); } catch { }
+    try { if (fs.existsSync(paths.taskXml)) fs.unlinkSync(paths.taskXml); } catch { }
     return { ok: true, unregistered: true, platform };
   }
 
@@ -757,6 +822,7 @@ module.exports = {
   CHECK_INTERVAL_MINUTES,
   getGuardPaths,
   buildWindowsSilentVbs,
+  buildWindowsTaskXml,
   buildMacOsLaunchAgentPlist,
   syncGuardRuntimeSnapshot,
   getScheduledTaskStatus,

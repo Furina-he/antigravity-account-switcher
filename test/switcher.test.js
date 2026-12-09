@@ -61,6 +61,7 @@ const {
   WINDOWS_TASK_NAME,
   MACOS_AGENT_LABEL,
   buildWindowsSilentVbs,
+  buildWindowsTaskXml,
   buildMacOsLaunchAgentPlist,
   getGuardPaths,
   getGuardStatus,
@@ -1458,6 +1459,12 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
     assert.equal(vbs.includes('shell.Run'), true);
     assert.equal(vbs.includes(', 0, False'), true);
     assert.equal(vbs.includes('AG_METER_STATE_DIR'), true);
+
+    const taskXml = buildWindowsTaskXml('C:\\Windows\\System32\\wscript.exe', 'C:\\Users\\测试\\guard-launch.vbs');
+    assert.equal(taskXml.includes('<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>'), true);
+    assert.equal(taskXml.includes('<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>'), true);
+    assert.equal(taskXml.includes('<LogonTrigger>'), true);
+    assert.equal(taskXml.includes('<Interval>PT10M</Interval>'), true);
 
     const plist = buildMacOsLaunchAgentPlist('/usr/local/bin/node', '/Users/test/guard-runner.js', '/Users/test/state');
     assert.equal(plist.includes(MACOS_AGENT_LABEL), true);
