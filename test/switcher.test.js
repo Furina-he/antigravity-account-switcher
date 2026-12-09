@@ -293,17 +293,46 @@ describe('meter-accounts CRUD, legacy migration, switch & rollback', () => {
       assert.equal(currentCred.email, 'a@example.com');
       assert.equal(mgr.getOverviewState().activeAccountEmail, 'a@example.com');
 
-      // 2. Host returns new email -> verified success
+      // 2. Host returns new email -> verified success, and pre-switch local quota snapshot is recorded for outgoing account
       observedHostEmail = 'b@example.com';
-      const okRes = await dispatchAccountsAction(mgr, { action: 'switch', email: 'b@example.com', verifyTimeoutMs: 600 });
+      const okRes = await dispatchAccountsAction(mgr, { action: 'switch', email: 'b@example.com', verifyTimeoutMs: 600 }, {
+        fetchActiveHostSnapshot: async () => ({
+          ok: true,
+          email: 'a@example.com',
+          fetchedAtMs: Date.now(),
+          snapshot: {
+            pools: [{
+              poolKey: 'shared_gemini_main',
+              title: 'Gemini',
+              remainingFraction: 0.25,
+              percentText: '25%',
+              buckets: [
+                { windowKey: '5h', windowShort: '5h', remainingFraction: 0.25, percentText: '25%' },
+                { windowKey: 'weekly', windowShort: '7d', remainingFraction: 0.72, percentText: '72%' }
+              ]
+            }]
+          }
+        })
+      });
       assert.equal(okRes.ok, true);
       assert.equal(okRes.verifiedEffective, true);
       assert.equal(currentCred.email, 'b@example.com');
       assert.equal(okRes.overview.activeAccountEmail, 'b@example.com');
+      const outgoingAcc = okRes.overview.accounts.find(a => a.email === 'a@example.com');
+      assert.equal(outgoingAcc?.quotaSnapshot?.pools?.[0]?.remainingFraction, 0.25, 'outgoing account quota must be saved before switching away');
       assert.equal(lsRestartCount, 2);
 
+      // 2b. Pre-switch snapshot fetch error never blocks switching back
+      observedHostEmail = 'a@example.com';
+      const backRes = await dispatchAccountsAction(mgr, { action: 'switch', email: 'a@example.com', verifyTimeoutMs: 600 }, {
+        fetchActiveHostSnapshot: async () => { throw new Error('local host unreachable'); }
+      });
+      assert.equal(backRes.ok, true);
+      assert.equal(backRes.verifiedEffective, true);
+      assert.equal(currentCred.email, 'a@example.com');
+
       // 3. Remove account
-      const rmRes = await dispatchAccountsAction(mgr, { action: 'remove', email: 'a@example.com' });
+      const rmRes = await dispatchAccountsAction(mgr, { action: 'remove', email: 'b@example.com' });
       assert.equal(rmRes.ok, true);
       assert.equal(rmRes.overview.accounts.length, 1);
 

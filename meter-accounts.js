@@ -7385,6 +7385,41 @@ async function dispatchAccountsAction(mgr, payload = {}, options = {}) {
       return { ...res, overview: mgr.getOverviewState() };
     }
     case 'switch': {
+      // 切走前通过本机宿主（GetUserStatus / RetrieveUserQuotaSummary）顺手记录一次当前账号最新配额快照；
+      // 零直连 Google 风险，超时或读取失败时静默跳过，绝不阻塞切号流程。
+      const targetEmailNorm = normalizeEmail(payload.email || '');
+      if (
+        typeof options.fetchActiveHostSnapshot === 'function' &&
+        typeof mgr.syncActiveHostQuotaSnapshot === 'function' &&
+        payload.skipPreSwitchQuotaSync !== true
+      ) {
+        let timer = null;
+        try {
+          const timeoutMs = Number(options.preSwitchQuotaTimeoutMs) > 0
+            ? Number(options.preSwitchQuotaTimeoutMs)
+            : 2500;
+          const hostRes = await Promise.race([
+            Promise.resolve().then(() => options.fetchActiveHostSnapshot()),
+            new Promise(resolve => {
+              timer = setTimeout(() => resolve(null), timeoutMs);
+            })
+          ]);
+          const hostEmail = normalizeEmail(hostRes?.email || '');
+          const pools = hostRes?.snapshot?.pools;
+          if (
+            hostRes &&
+            hostRes.ok !== false &&
+            Array.isArray(pools) &&
+            pools.length > 0 &&
+            hostEmail &&
+            hostEmail !== targetEmailNorm
+          ) {
+            mgr.syncActiveHostQuotaSnapshot(hostRes, hostEmail);
+          }
+        } catch { } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
       return {
         ...(await mgr.switchActiveAccount(payload.email, {
           restartClient: options.restartClient,
