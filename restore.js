@@ -42,6 +42,7 @@ const ALL_PLUGIN_DIST_FILES = [
   'live-i18n.js',
   'meter-main.js',
   'meter-maintenance.js',
+  'meter-guard.js',
   'meter-core.js',
   'meter-renderer.js',
   'meter-autoguard.js',
@@ -135,6 +136,14 @@ async function restore(options = {}) {
 
   const fileLock = acquireFileLock(targetFile);
   try {
+    // 卸载前自动关闭并注销桌面端更新守护任务，避免卸载后被定时任务重新装回
+    if (options.keepGuard !== true) {
+      try {
+        const { disableAutoGuard } = require('./meter-guard');
+        disableAutoGuard({ stateDir: getStateDir(), ...(options.guardOptions || {}) });
+      } catch {}
+    }
+
     const currentSha = sha(targetFile);
 
     let targetHostVer = null;

@@ -49,7 +49,11 @@ const CLI_KNOWN_COMMANDS = new Set([
   'proxy:enable',
   'proxy:disable',
   'proxy:set',
-  'proxy:test'
+  'proxy:test',
+  'guard:status',
+  'guard:enable',
+  'guard:disable',
+  'guard:check'
 ]);
 const CLI_POS_ARG_COMMANDS = new Set(['proxy:set', 'proxy:test']);
 
@@ -71,7 +75,10 @@ function printUsage() {
   node cli.js chinese:enable|disable     开启 / 关闭客户端简体中文汉化（重启生效）
   node cli.js proxy:enable|disable       开启 / 关闭免 TUN 本地代理（重启生效）
   node cli.js proxy:set <url>            设置本地代理地址（如 http://127.0.0.1:7897）
-  node cli.js proxy:test [url]           测试本地代理连通性`);
+  node cli.js proxy:test [url]           测试本地代理连通性
+  node cli.js guard:status [--json]      查看桌面端更新后自动恢复守护状态
+  node cli.js guard:enable|disable       开启 / 关闭桌面端更新后自动恢复（每 10 分钟静默检查，零常驻内存）
+  node cli.js guard:check [--json]       立即执行一次补丁完整性检测与按需恢复`);
 }
 
 function parseCliArgs(args = []) {
@@ -300,6 +307,19 @@ async function cmdStatus(customPath, cdpOptions) {
 
   const cfg = loadModulesConfig();
   const liveWindow = await queryLiveWindow(cdpOptions);
+  let guard = null;
+  try {
+    const { getGuardStatus } = require('./meter-guard');
+    const g = getGuardStatus({ asarPath });
+    guard = {
+      enabled: g.enabled,
+      registered: g.registered,
+      status: g.status,
+      intervalMinutes: g.intervalMinutes,
+      recoverCount: g.recoverCount,
+      lastRecoveredAt: g.lastRecoveredAt
+    };
+  } catch {}
   const report = {
     name: 'antigravity-account-switcher',
     pluginVersion: PROJECT_VERSION,
@@ -311,6 +331,7 @@ async function cmdStatus(customPath, cdpOptions) {
       chinese: { enabled: Boolean(cfg.modules.chinese.enabled) },
       proxy: { enabled: Boolean(cfg.modules.proxy.enabled), proxyUrl: redactProxyUrl(cfg.modules.proxy.proxyUrl) }
     },
+    guard,
     liveWindow
   };
   console.log(JSON.stringify(report, null, 2));
@@ -405,18 +426,25 @@ async function main() {
       if (!prep || !prep.ok) throw new Error(prep?.error || '准备更新失败');
       const { install: runTargetInstall } = require(path.join(prep.sourceDir, 'install.js'));
       const res = await runTargetInstall({ path: customPath, force: isForce, ...cdpOptions });
-      if (prep.commitSha) {
+      if (prep.commitSha || prep.sourceKind === 'github') {
         try {
           const instPath = path.join(getStateDir(), 'installation.json');
           if (fs.existsSync(instPath)) {
             const info = JSON.parse(fs.readFileSync(instPath, 'utf8'));
-            info.installedCommitSha = prep.commitSha;
+            if (prep.commitSha) info.installedCommitSha = prep.commitSha;
+            if (prep.sourceKind === 'github') info.lastUpdateSourceDir = prep.sourceDir;
             info.installerDir = __dirname;
             info.cliPath = path.join(__dirname, 'cli.js');
             fs.writeFileSync(instPath, JSON.stringify(info, null, 2), 'utf8');
           }
         } catch {}
       }
+      try {
+        const guardMod = path.join(prep.sourceDir, 'meter-guard.js');
+        if (fs.existsSync(guardMod)) {
+          require(guardMod).refreshGuardRuntimeIfEnabled({ sourceDir: prep.sourceDir });
+        }
+      } catch {}
       console.log(`✅ 一键更新完成 (${prep.sourceKind === 'github' && prep.commitShortSha ? `GitHub ${prep.commitShortSha}` : '本地源码'}): ${res.installed}`);
       console.log('   - 请重新启动 Antigravity 客户端生效。');
       return;
@@ -514,6 +542,60 @@ async function main() {
       const report = await testProxyHealth(targetUrl);
       console.log(JSON.stringify(report, null, 2));
       if (!report.internetReachable) process.exitCode = 1;
+      return;
+    }
+
+    case 'guard:status': {
+      const { getGuardStatus } = require('./meter-guard');
+      const st = getGuardStatus({ asarPath: customPath || undefined });
+      if (isJson) {
+        console.log(JSON.stringify(st, null, 2));
+        return;
+      }
+      console.log('桌面端更新自动恢复状态:');
+      console.log(`  - 自动恢复开关: ${st.enabled ? '已开启' : '未开启（默认关闭）'}`);
+      console.log(`  - 系统定时任务: ${st.registered ? `已注册（每 ${st.intervalMinutes} 分钟静默检测一次）` : '未注册'}`);
+      console.log(`  - 磁盘补丁状态: ${st.diskPatched === true ? '完好' : (st.diskPatched === false ? '检测到缺失/被覆盖' : '未知')}`);
+      console.log(`  - 恢复快照就绪: ${st.runtimeReady ? '是' : '否'}`);
+      if (st.recoverCount > 0) {
+        console.log(`  - 累计自动恢复: ${st.recoverCount} 次${st.lastRecoveredAt ? `（最近：${st.lastRecoveredAt}）` : ''}`);
+      }
+      if (st.lastError) console.log(`  - 最近异常:     ${st.lastError}`);
+      return;
+    }
+
+    case 'guard:enable': {
+      const { enableAutoGuard } = require('./meter-guard');
+      const res = enableAutoGuard({ asarPath: customPath || undefined, currentDir: __dirname });
+      if (!res?.ok) throw new Error(res?.error || '开启自动恢复失败');
+      console.log(`✅ ${res.message}`);
+      return;
+    }
+
+    case 'guard:disable': {
+      const { disableAutoGuard } = require('./meter-guard');
+      const res = disableAutoGuard({});
+      if (!res?.ok) throw new Error(res?.error || '关闭自动恢复失败');
+      console.log(`✅ ${res.message}`);
+      return;
+    }
+
+    case 'guard:check': {
+      const { runGuardOnce, getGuardStatus } = require('./meter-guard');
+      const res = await runGuardOnce({
+        force: true,
+        asarPath: customPath || undefined,
+        waitOnLockMs: 0
+      });
+      const st = getGuardStatus({ asarPath: customPath || undefined });
+      if (isJson) {
+        console.log(JSON.stringify({ ...res, guard: st }, null, 2));
+      } else if (res.ok) {
+        console.log(`✅ ${res.message || res.action}`);
+      } else {
+        throw new Error(res.error || '检查失败');
+      }
+      if (!res.ok) process.exitCode = 1;
       return;
     }
   }

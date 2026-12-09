@@ -24,6 +24,8 @@ const ALLOWED_ROUTES = [
   '/modules-status',
   '/toggle-module',
   '/test-proxy',
+  '/maintenance-status',
+  '/maintenance-action',
   '/shutdown'
 ];
 
@@ -255,6 +257,19 @@ function createLiveRequestHandler({ api, secret, getAllowedOrigins = null, onShu
           const act = String(request?.action || '').trim();
           if (act === 'check') {
             return sendJson(res, 200, await getMaintenanceStatus({ checkRemote: true, currentDir: __dirname }));
+          }
+          if (act === 'guard_enable') {
+            const { enableAutoGuard } = require('./meter-guard');
+            return sendJson(res, 200, enableAutoGuard({ currentDir: __dirname }));
+          }
+          if (act === 'guard_disable') {
+            const { disableAutoGuard } = require('./meter-guard');
+            return sendJson(res, 200, disableAutoGuard({}));
+          }
+          if (act === 'guard_check') {
+            const { runGuardOnce, getGuardStatus } = require('./meter-guard');
+            const checkRes = await runGuardOnce({ force: true, waitOnLockMs: 0 });
+            return sendJson(res, 200, { ...checkRes, guard: getGuardStatus({}) });
           }
           if (act === 'update_local' || act === 'update_github' || act === 'update_auto') {
             const mode = act === 'update_local' ? 'local' : (act === 'update_github' ? 'github' : 'auto');

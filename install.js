@@ -57,6 +57,7 @@ const RUNTIME_ADDITIONS = [
   'meter-core.js',
   'meter-accounts.js',
   'meter-maintenance.js',
+  'meter-guard.js',
   'restore.js',
   'meter-main.js',
   'meter-renderer.js'
@@ -566,13 +567,25 @@ async function install(options = {}) {
       const previousInstalledSha256 = isReadableAsar(previousInstalledBackup) ? sha(fs.readFileSync(previousInstalledBackup)) : null;
       const originalSha256 = isReadableAsar(backup) ? sha(fs.readFileSync(backup)) : (previousInstalledSha256 || previousManifest?.originalSha256);
 
+      const preservedInstallerDir = (
+        options.preserveInstallerMeta &&
+        previousManifest?.installerDir &&
+        fs.existsSync(previousManifest.installerDir)
+      ) ? previousManifest.installerDir : __dirname;
+
       const manifest = {
         name: 'antigravity-account-switcher',
         meterVersion: PROJECT_VERSION,
         version: hostVersion,
         installed,
-        installerDir: __dirname,
-        cliPath: path.join(__dirname, 'cli.js'),
+        installerDir: preservedInstallerDir,
+        cliPath: path.join(preservedInstallerDir, 'cli.js'),
+        ...(options.preserveInstallerMeta && previousManifest?.installedCommitSha
+          ? { installedCommitSha: previousManifest.installedCommitSha }
+          : {}),
+        ...(options.preserveInstallerMeta && previousManifest?.lastUpdateSourceDir && fs.existsSync(previousManifest.lastUpdateSourceDir)
+          ? { lastUpdateSourceDir: previousManifest.lastUpdateSourceDir }
+          : {}),
         backup,
         previousInstalledBackup,
         previousInstalledSha256,
@@ -609,6 +622,13 @@ async function install(options = {}) {
 
         fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
         committed = true;
+
+        if (!options.skipGuardRefresh) {
+          try {
+            const { refreshGuardRuntimeIfEnabled } = require('./meter-guard');
+            refreshGuardRuntimeIfEnabled({ stateDir, sourceDir: __dirname });
+          } catch {}
+        }
 
         const hotInjectReport = options.skipHotInject
           ? { ok: false, reason: 'skipped' }

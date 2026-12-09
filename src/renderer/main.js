@@ -401,6 +401,7 @@ const modulesState = {
 
 const maintenanceState = {
   busy: false,
+  guardBusy: false,
   currentVersion: METER_RENDERER_VERSION,
   localUpdateAvailable: false,
   remoteUpdateAvailable: false,
@@ -408,7 +409,20 @@ const maintenanceState = {
   installedCommitSha: null,
   remote: null,
   statusText: '',
-  lastMaintenance: null
+  lastMaintenance: null,
+  guard: {
+    enabled: false,
+    registered: false,
+    supported: true,
+    nodeBinAvailable: true,
+    intervalMinutes: 10,
+    status: 'disabled',
+    diskPatched: null,
+    lastCheckAt: null,
+    lastRecoveredAt: null,
+    lastError: null,
+    recoverCount: 0
+  }
 };
 
 const refreshingAccountEmails = new Set();
@@ -621,12 +635,14 @@ function openPluginAccountsTab(opts = {}) {
       onResolved: () => {
         void refreshAccountsOverview({ silent: true });
         void refreshModulesStatus();
+        void refreshMaintenanceStatus({ checkRemote: false });
         void previewAntigravityTools();
       }
     });
     if (res?.ok || res?.pending) {
       void refreshAccountsOverview({ silent: true });
       void refreshModulesStatus();
+      void refreshMaintenanceStatus({ checkRemote: false });
       void previewAntigravityTools();
       return res;
     }
@@ -1123,6 +1139,9 @@ async function refreshMaintenanceStatus({ checkRemote = false } = {}) {
       maintenanceState.installedCommitSha = res.installedCommitSha || null;
       maintenanceState.remote = res.remote || null;
       maintenanceState.lastMaintenance = res.lastMaintenance || null;
+      if (res.guard && typeof res.guard === 'object') {
+        maintenanceState.guard = { ...maintenanceState.guard, ...res.guard };
+      }
       if (res.localUpdateAvailable) {
         maintenanceState.statusText = currentPanelLanguage === 'en'
           ? 'Local source has newer changes — click to update & relaunch automatically.'
@@ -1263,6 +1282,46 @@ async function handleUninstallPlugin() {
   }
 }
 
+async function handleToggleGuard(nextEnable) {
+  if (maintenanceState.guardBusy || maintenanceState.busy) return;
+  maintenanceState.guardBusy = true;
+  renderAllUi();
+  try {
+    const res = await api.maintenanceAction({ action: nextEnable ? 'guard_enable' : 'guard_disable' });
+    if (res?.guard && typeof res.guard === 'object') {
+      maintenanceState.guard = { ...maintenanceState.guard, ...res.guard };
+    }
+    if (res?.ok) {
+      showNativeSettingsToast(translateBackendText(res.message || (nextEnable ? t('accountsPage.guardStateOn') : t('accountsPage.guardStateOff'))));
+    } else {
+      showNativeSettingsToast(translateBackendText(res?.error || t('msg.saveFail')));
+    }
+  } catch (e) {
+    showNativeSettingsToast(translateBackendText(e?.message || t('msg.saveFail')));
+  } finally {
+    maintenanceState.guardBusy = false;
+    renderAllUi();
+  }
+}
+
+async function handleCheckGuard() {
+  if (maintenanceState.guardBusy || maintenanceState.busy) return;
+  maintenanceState.guardBusy = true;
+  renderAllUi();
+  try {
+    const res = await api.maintenanceAction({ action: 'guard_check' });
+    if (res?.guard && typeof res.guard === 'object') {
+      maintenanceState.guard = { ...maintenanceState.guard, ...res.guard };
+    }
+    showNativeSettingsToast(translateBackendText(res?.message || res?.error || t('accounts.actionDone')));
+  } catch (e) {
+    showNativeSettingsToast(translateBackendText(e?.message || t('accounts.actionFail')));
+  } finally {
+    maintenanceState.guardBusy = false;
+    renderAllUi();
+  }
+}
+
 async function handleToggleChinese(nextEnable) {
   modulesState.saving = true;
   renderAllUi();
@@ -1353,8 +1412,38 @@ function buildHostAccountsPageSnapshot() {
   const toolsCount = toolsAvail ? Number(accountsUiState.toolsPreview.count || 0) : 0;
 
   const prefParts = [];
+  if (maintenanceState.guard?.enabled) prefParts.push(currentPanelLanguage === 'en' ? 'Auto-Recover' : '自动恢复');
   if (modulesState.chineseEnabled) prefParts.push(currentPanelLanguage === 'en' ? 'ZH' : '中文');
   if (modulesState.proxyEnabled) prefParts.push(currentPanelLanguage === 'en' ? 'Proxy' : '代理已开');
+
+  const g = maintenanceState.guard || {};
+  const gEnabled = Boolean(g.enabled);
+  const gInterval = Number(g.intervalMinutes || 10);
+  const gCount = Number(g.recoverCount || 0);
+  let guardPillText = gEnabled ? t('accountsPage.guardStateOn') : t('accountsPage.guardStateOff');
+  let guardPillClass = gEnabled ? 'is-accent' : 'is-idle';
+  let guardDescText = t('accountsPage.guardDesc');
+  if (gEnabled) {
+    if (g.status === 'waiting_exit') {
+      guardPillText = t('accountsPage.guardStateWaiting');
+      guardPillClass = 'is-warn';
+      guardDescText = currentPanelLanguage === 'en'
+        ? 'Desktop update detected — will auto-recover silently once Antigravity exits.'
+        : '检测到客户端已更新，将在 Antigravity 完全退出后自动静默恢复插件补丁。';
+    } else if (g.status === 'error' && g.lastError) {
+      guardPillText = currentPanelLanguage === 'en' ? 'Error' : '异常';
+      guardPillClass = 'is-danger';
+      guardDescText = String(g.lastError);
+    } else {
+      guardDescText = currentPanelLanguage === 'en'
+        ? `Watching every ${gInterval} min with zero idle RAM${gCount > 0 ? ` · Recovered ${gCount}×` : ''}. Auto-disabled on uninstall.`
+        : `已开启（每 ${gInterval} 分钟静默检测，无常驻内存${gCount > 0 ? ` · 已自动恢复 ${gCount} 次` : ''}；卸载插件时自动注销）`;
+    }
+  } else if (g.supported === false) {
+    guardDescText = currentPanelLanguage === 'en'
+      ? 'Auto-schedule is supported on Windows & macOS; run `node cli.js guard:check` via cron on Linux.'
+      : '自动定时守护支持 Windows 与 macOS；Linux 可通过 cron 运行 node cli.js guard:check。';
+  }
 
   return {
     lang: currentPanelLanguage || 'zh-CN',
@@ -1384,7 +1473,15 @@ function buildHostAccountsPageSnapshot() {
       statusText: maintenanceState.statusText || t('accountsPage.updateDesc'),
       applyBtnLabel: maintenanceState.localUpdateAvailable
         ? t('accountsPage.updateApplyLocalBtn')
-        : t('accountsPage.updateApplyBtn')
+        : t('accountsPage.updateApplyBtn'),
+      guard: {
+        enabled: gEnabled,
+        busy: Boolean(maintenanceState.guardBusy),
+        supported: g.supported !== false,
+        pillText: guardPillText,
+        pillClass: guardPillClass,
+        descText: guardDescText
+      }
     },
     clientPrefs: {
       chineseEnabled: modulesState.chineseEnabled,
@@ -1496,6 +1593,8 @@ hostSettingsCtrl = createHostSettingsController({
       });
     } else if (key === 'chineseEnabled') {
       void handleToggleChinese(Boolean(value));
+    } else if (key === 'guardEnabled') {
+      void handleToggleGuard(Boolean(value));
     } else if (key === 'proxyEnabled') {
       void handleToggleOrSaveProxy(Boolean(value), meta?.proxyUrl);
     } else if (key === 'proxyUrl') {
@@ -1559,6 +1658,8 @@ hostSettingsCtrl = createHostSettingsController({
       void handleTestProxy(payload?.proxyUrl);
     } else if (actionName === 'applyProxy') {
       void handleToggleOrSaveProxy(modulesState.proxyEnabled || true, payload?.proxyUrl);
+    } else if (actionName === 'checkGuard') {
+      void handleCheckGuard();
     } else if (actionName === 'checkUpdate') {
       void handleCheckUpdate();
     } else if (actionName === 'applyUpdate') {
@@ -1579,6 +1680,7 @@ hostSettingsCtrl = createHostSettingsController({
     syncHostSettingsThemeAttrs();
     void refreshAccountsOverview({ silent: true });
     void refreshModulesStatus();
+    void refreshMaintenanceStatus({ checkRemote: false });
     void previewAntigravityTools();
     if (section) hostSettingsCtrl?.scrollToSection?.(section);
   }

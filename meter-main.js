@@ -532,6 +532,19 @@ function isHostVersionAtLeast(minVer = '2.34.0') {
           message: '已安排卸载还原，Antigravity 将自动关闭、恢复原版并重启'
         };
       }
+      if (act === 'guard_enable') {
+        const { enableAutoGuard } = require('./meter-guard');
+        return enableAutoGuard({ currentDir: __dirname });
+      }
+      if (act === 'guard_disable') {
+        const { disableAutoGuard } = require('./meter-guard');
+        return disableAutoGuard({});
+      }
+      if (act === 'guard_check') {
+        const { runGuardOnce, getGuardStatus } = require('./meter-guard');
+        const res = await runGuardOnce({ force: true, waitOnLockMs: 0 });
+        return { ...res, guard: getGuardStatus({}) };
+      }
       return { ok: false, error: `未知维护操作: ${act}` };
     } catch (e) {
       return { ok: false, error: e.message };

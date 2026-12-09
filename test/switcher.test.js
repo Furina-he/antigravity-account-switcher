@@ -55,6 +55,17 @@ const {
   prepareStandaloneRestoreRunner,
   scheduleDeferredMaintenance
 } = require('../meter-maintenance');
+const {
+  WINDOWS_TASK_NAME,
+  MACOS_AGENT_LABEL,
+  buildWindowsSilentVbs,
+  buildMacOsLaunchAgentPlist,
+  getGuardPaths,
+  getGuardStatus,
+  enableAutoGuard,
+  disableAutoGuard,
+  runGuardOnce
+} = require('../meter-guard');
 const { parseCliArgs } = require('../cli');
 const { createLiveRequestHandler } = require('../live-host');
 
@@ -663,6 +674,10 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
     assert.equal(parseCliArgs(['accounts', '--json']).cmd, 'accounts');
     assert.equal(parseCliArgs(['proxy:set', 'http://127.0.0.1:7897']).posArg, 'http://127.0.0.1:7897');
     assert.equal(parseCliArgs(['chinese:enable']).cmd, 'chinese:enable');
+    assert.equal(parseCliArgs(['guard:status', '--json']).cmd, 'guard:status');
+    assert.equal(parseCliArgs(['guard:enable']).cmd, 'guard:enable');
+    assert.equal(parseCliArgs(['guard:disable']).cmd, 'guard:disable');
+    assert.equal(parseCliArgs(['guard:check', '--json']).cmd, 'guard:check');
     for (const removed of ['unlock', 'enhance', 'usage', 'launch-cli', 'monitor', 'watch']) {
       const r = parseCliArgs([removed]);
       assert.equal(r.exitCode, 1, `expected ${removed} to be rejected`);
@@ -1039,7 +1054,14 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
         }),
         accountsAction: async () => ({ ok: true, available: false, count: 0, accounts: [] }),
         getQuota: async () => ({ ok: false }),
-        getModulesStatus: async () => ({ ok: true, data: { modules: { meter: { enabled: true, directBackupAccountQuotaQueryEnabled: false }, chinese: { enabled: true, language: 'zh-CN' }, proxy: { enabled: false, proxyUrl: 'http://127.0.0.1:7890' } } }, runtime: {} })
+        getModulesStatus: async () => ({ ok: true, data: { modules: { meter: { enabled: true, directBackupAccountQuotaQueryEnabled: false }, chinese: { enabled: true, language: 'zh-CN' }, proxy: { enabled: false, proxyUrl: 'http://127.0.0.1:7890' } } }, runtime: {} }),
+        getMaintenanceStatus: async () => ({
+          ok: true,
+          currentVersion: '1.0.0',
+          updateAvailable: false,
+          guard: { enabled: false, registered: false, supported: true, intervalMinutes: 10, status: 'disabled', recoverCount: 0 }
+        }),
+        maintenanceAction: async () => ({ ok: true })
       }
     };
     const sandbox = {
@@ -1119,6 +1141,9 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
     assert.ok(acRoot.getElementById('ag-ac-sec-prefs'), 'collapsed maintenance/chinese/proxy prefs section must exist');
     assert.ok(acRoot.getElementById('ag-ac-btn-check-update'), 'one-click check update button must exist');
     assert.ok(acRoot.getElementById('ag-ac-btn-apply-update'), 'one-click apply update button must exist');
+    assert.ok(acRoot.getElementById('ag-ac-sw-guard'), 'opt-in auto-recovery guard switch must exist');
+    assert.ok(acRoot.getElementById('ag-ac-btn-guard-check'), 'guard check button must exist');
+    assert.ok(acRoot.getElementById('ag-ac-guard-pill'), 'guard status pill must exist');
     assert.ok(acRoot.getElementById('ag-ac-btn-uninstall-plugin'), 'one-click uninstall button must exist');
     assert.ok(acRoot.getElementById('ag-ac-uninstall-confirm'), 'uninstall confirm modal must exist');
     const modalCardRule = bundle.match(/\.ag-ac-modal-card\s*\{[^}]*\}/);
@@ -1232,7 +1257,133 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
       const workerCode = fs.readFileSync(schedUninst.workerScript, 'utf8');
       assert.equal(validateSyntax(workerCode, 'pending-maintenance.js'), true);
       assert.equal(workerCode.includes("CFG.mode === 'uninstall'"), true);
+      assert.equal(workerCode.includes('disableAutoGuard'), true);
+      assert.equal(workerCode.includes('refreshGuardRuntimeIfEnabled'), true);
+      assert.equal(fs.existsSync(path.join(runner.runnerDir, 'meter-guard.js')), true);
+      assert.equal(fs.existsSync(path.join(runner.runnerDir, 'meter-maintenance.js')), true);
     } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('meter-guard registers opt-in schedule, recovers after simulated desktop update, and auto-disables on restore', async () => {
+    const vbs = buildWindowsSilentVbs('C:\\Program Files\\nodejs\\node.exe', 'C:\\Users\\测试\\guard-runner.js', 'C:\\Users\\测试\\state');
+    assert.equal(vbs.includes('shell.Run'), true);
+    assert.equal(vbs.includes(', 0, False'), true);
+    assert.equal(vbs.includes('AG_METER_STATE_DIR'), true);
+
+    const plist = buildMacOsLaunchAgentPlist('/usr/local/bin/node', '/Users/test/guard-runner.js', '/Users/test/state');
+    assert.equal(plist.includes(MACOS_AGENT_LABEL), true);
+    assert.equal(plist.includes('<integer>600</integer>'), true);
+
+    const dir = makeTempDir();
+    const prevStateEnv = process.env.AG_METER_STATE_DIR;
+    process.env.AG_METER_STATE_DIR = path.join(dir, 'state');
+    invalidateDiskModulesCache();
+
+    let mockTaskRegistered = false;
+    const mockCalls = [];
+    const mockExec = (cmd, args) => {
+      mockCalls.push({ cmd, args });
+      if (cmd === 'schtasks.exe' && args[0] === '/Create') {
+        assert.equal(args.includes(WINDOWS_TASK_NAME), true);
+        mockTaskRegistered = true;
+        return { status: 0, stdout: 'SUCCESS', stderr: '' };
+      }
+      if (cmd === 'schtasks.exe' && args[0] === '/Query') {
+        return { status: mockTaskRegistered ? 0 : 1, stdout: '', stderr: '' };
+      }
+      if (cmd === 'schtasks.exe' && args[0] === '/Delete') {
+        mockTaskRegistered = false;
+        return { status: 0, stdout: 'SUCCESS', stderr: '' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+
+    try {
+      const stateDir = process.env.AG_METER_STATE_DIR;
+      const asarPath = await createMockHostAsar(dir, { utils: makeCleanHostUtils('v234') });
+      const cleanCopy = path.join(dir, 'official-update-v235.asar');
+      fs.copyFileSync(asarPath, cleanCopy);
+
+      // 1. Initial install -> guard is OFF by default
+      await install({ path: asarPath, skipHotInject: true });
+      const initSt = getGuardStatus({ stateDir, asarPath, platform: 'win32', execFn: mockExec });
+      assert.equal(initSt.enabled, false);
+      assert.equal(initSt.registered, false);
+      assert.equal(initSt.diskPatched, true);
+
+      // 2. Enable opt-in guard -> syncs runtime snapshot & registers mock scheduled task
+      const enRes = enableAutoGuard({
+        stateDir,
+        asarPath,
+        sourceDir: rootDir,
+        platform: 'win32',
+        execFn: mockExec
+      });
+      assert.equal(enRes.ok, true);
+      assert.equal(enRes.enabled, true);
+      assert.equal(enRes.registered, true);
+      assert.equal(mockTaskRegistered, true);
+
+      const gPaths = getGuardPaths(stateDir);
+      assert.equal(fs.existsSync(path.join(gPaths.runtimeDir, 'install.js')), true);
+      assert.equal(fs.existsSync(path.join(gPaths.runtimeDir, 'meter-guard.js')), true);
+      assert.equal(fs.existsSync(gPaths.runnerScript), true);
+      assert.equal(fs.existsSync(gPaths.vbsLauncher), true);
+      const vbsRaw = fs.readFileSync(gPaths.vbsLauncher);
+      assert.equal(vbsRaw[0], 0xFF, 'Windows VBS launcher should start with UTF-16 LE BOM for non-ASCII usernames');
+      assert.equal(vbsRaw[1], 0xFE);
+
+      // 3. Fast path on healthy patched ASAR
+      const healthyRes = await runGuardOnce({ stateDir, asarPath, stabilityMs: 0, waitOnLockMs: 0 });
+      assert.equal(healthyRes.ok, true);
+      assert.equal(healthyRes.action, 'healthy');
+
+      // 4. Simulate official Antigravity update overwriting app.asar with clean unpatched archive
+      fs.copyFileSync(cleanCopy, asarPath);
+      invalidateDiskModulesCache();
+      assert.equal(inspectDiskModules(asarPath).meterReady, false);
+
+      const recRes = await runGuardOnce({ stateDir, asarPath, stabilityMs: 0, waitOnLockMs: 0 });
+      assert.equal(recRes.ok, true);
+      assert.equal(recRes.action, 'recovered');
+      invalidateDiskModulesCache();
+      assert.equal(inspectDiskModules(asarPath).meterReady, true);
+
+      const afterRec = getGuardStatus({ stateDir, asarPath, platform: 'win32', execFn: mockExec });
+      assert.equal(afterRec.recoverCount, 1);
+      assert.equal(afterRec.status, 'recovered');
+      const instInfo = JSON.parse(fs.readFileSync(path.join(stateDir, 'installation.json'), 'utf8'));
+      assert.equal(path.resolve(instInfo.installerDir), path.resolve(rootDir), 'auto-recovery must preserve original installerDir');
+
+      // 5. Uninstall via restore() automatically disables & unregisters guard BEFORE restoring
+      const restoreRes = await restore({
+        path: asarPath,
+        guardOptions: { platform: 'win32', execFn: mockExec }
+      });
+      assert.equal(restoreRes.restored, asarPath);
+      assert.equal(mockTaskRegistered, false, 'restore() must unregister OS scheduled task');
+      assert.equal(mockCalls.some(c => c.cmd === 'schtasks.exe' && c.args[0] === '/Delete'), true);
+      const afterRestore = getGuardStatus({ stateDir, asarPath, platform: 'win32', execFn: mockExec });
+      assert.equal(afterRestore.enabled, false);
+      assert.equal(afterRestore.registered, false);
+
+      // 6. Subsequent guard check skips cleanly and never reinstalls after uninstall
+      const skipRes = await runGuardOnce({ stateDir, asarPath, stabilityMs: 0, waitOnLockMs: 0 });
+      assert.equal(skipRes.ok, true);
+      assert.equal(skipRes.action, 'skipped_disabled');
+      invalidateDiskModulesCache();
+      assert.equal(inspectDiskModules(asarPath).meterReady, false);
+
+      // 7. Manual disableAutoGuard is idempotent
+      const disRes = disableAutoGuard({ stateDir, platform: 'win32', execFn: mockExec });
+      assert.equal(disRes.ok, true);
+      assert.equal(disRes.enabled, false);
+    } finally {
+      if (prevStateEnv === undefined) delete process.env.AG_METER_STATE_DIR;
+      else process.env.AG_METER_STATE_DIR = prevStateEnv;
+      invalidateDiskModulesCache();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

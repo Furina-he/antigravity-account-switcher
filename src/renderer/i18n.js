@@ -1762,6 +1762,36 @@ const PANEL_I18N = {
     "zh-CN": "确认卸载并重启",
     "zh-TW": "確認卸載並重啟",
     "en": "Uninstall & Restart"
+  },
+  "accountsPage.guardTitle": {
+    "zh-CN": "桌面端更新后自动恢复",
+    "zh-TW": "桌面端更新後自動恢復",
+    "en": "Auto-Recover After Desktop Update"
+  },
+  "accountsPage.guardDesc": {
+    "zh-CN": "默认关闭，零常驻内存。开启后每 10 分钟静默检测一次 app.asar，若官方更新覆盖补丁，将在 Antigravity 退出后自动无损重装；卸载插件时自动注销",
+    "zh-TW": "預設關閉，零常駐記憶體。開啟後每 10 分鐘靜默檢測一次 app.asar，若官方更新覆蓋補丁，將於 Antigravity 結束後自動無損重裝；卸載外掛時自動註銷",
+    "en": "Off by default, zero idle RAM. Checks app.asar silently every 10 min and auto-reinstalls after Antigravity exits if an official update overwrote it; auto-disabled on uninstall"
+  },
+  "accountsPage.guardCheckBtn": {
+    "zh-CN": "立即检查",
+    "zh-TW": "立即檢查",
+    "en": "Check Now"
+  },
+  "accountsPage.guardStateOn": {
+    "zh-CN": "已开启",
+    "zh-TW": "已開啟",
+    "en": "Active"
+  },
+  "accountsPage.guardStateOff": {
+    "zh-CN": "默认关闭",
+    "zh-TW": "預設關閉",
+    "en": "Off"
+  },
+  "accountsPage.guardStateWaiting": {
+    "zh-CN": "待退出恢复",
+    "zh-TW": "待結束恢復",
+    "en": "Pending Exit"
   }
 };
 

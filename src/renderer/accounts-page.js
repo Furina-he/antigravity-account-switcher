@@ -2404,6 +2404,22 @@ svg[hidden] {
         </div>
       </div>
 
+      <div id="ag-ac-row-auto-guard" class="ag-ns-row is-switch-row" data-switch-row="guardEnabled">
+        <div class="ag-ns-row-text">
+          <div id="ag-ac-title-guard" class="ag-ns-row-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span data-i18n="accountsPage.guardTitle">桌面端更新后自动恢复</span>
+            <span id="ag-ac-guard-pill" class="ag-ns-pill is-idle" data-i18n="accountsPage.guardStateOff">默认关闭</span>
+          </div>
+          <div id="ag-ac-guard-desc" class="ag-ns-row-desc" data-i18n="accountsPage.guardDesc">默认关闭，零常驻内存。开启后每 10 分钟静默检测一次 app.asar，若官方更新覆盖补丁，将在 Antigravity 退出后自动无损重装；卸载插件时自动注销</div>
+        </div>
+        <div class="ag-ns-control ag-ns-control-pair" style="gap:8px;flex-wrap:nowrap;">
+          <button type="button" id="ag-ac-btn-guard-check" class="ag-ns-btn" data-ag-ac-pref-action="checkGuard" data-i18n="accountsPage.guardCheckBtn">立即检查</button>
+          <div class="ag-ns-switch-wrap">
+            <button type="button" id="ag-ac-sw-guard" class="ag-ns-switch" role="switch" aria-checked="false" data-ag-ac-pref-switch="guardEnabled" aria-labelledby="ag-ac-title-guard" aria-describedby="ag-ac-guard-desc"></button>
+          </div>
+        </div>
+      </div>
+
       <div id="ag-ac-row-chinese" class="ag-ns-row is-switch-row" data-switch-row="chineseEnabled">
         <div class="ag-ns-row-text">
           <div id="ag-ac-title-chinese" class="ag-ns-row-title" data-i18n="accountsPage.chineseTitle">客户端简体中文汉化</div>
@@ -3630,7 +3646,10 @@ svg[hidden] {
     var acSwitchRowPairs = [
       ['ag-ac-row-perTurnQuotaStatsEnabled', 'ag-ac-sw-perTurnQuotaStatsEnabled'],
       ['ag-ac-row-directBackupAccountQuotaQueryEnabled', 'ag-ac-sw-directBackupAccountQuotaQueryEnabled'],
-      ['ag-ns-row-autoSwitchEnabled', 'ag-ns-sw-autoSwitchEnabled']
+      ['ag-ns-row-autoSwitchEnabled', 'ag-ns-sw-autoSwitchEnabled'],
+      ['ag-ac-row-auto-guard', 'ag-ac-sw-guard'],
+      ['ag-ac-row-chinese', 'ag-ac-sw-chinese'],
+      ['ag-ac-row-proxy', 'ag-ac-sw-proxy']
     ];
     for (var srIdx = 0; srIdx < acSwitchRowPairs.length; srIdx++) {
       (function (pair) {
@@ -3680,6 +3699,15 @@ svg[hidden] {
     swChinese?.addEventListener('click', () => {
       const next = swChinese.getAttribute('aria-checked') !== 'true';
       if (typeof callbacks?.onChange === 'function') callbacks.onChange('chineseEnabled', next);
+    });
+    const swGuard = byId(root, 'ag-ac-sw-guard');
+    swGuard?.addEventListener('click', () => {
+      if (swGuard.disabled) return;
+      const next = swGuard.getAttribute('aria-checked') !== 'true';
+      if (typeof callbacks?.onChange === 'function') callbacks.onChange('guardEnabled', next);
+    });
+    byId(root, 'ag-ac-btn-guard-check')?.addEventListener('click', () => {
+      if (typeof callbacks?.onAction === 'function') callbacks.onAction('checkGuard', {});
     });
     const swProxy = byId(root, 'ag-ac-sw-proxy');
     swProxy?.addEventListener('click', () => {
@@ -4720,6 +4748,31 @@ svg[hidden] {
         }
         const btnUninst = byId(root, 'ag-ac-btn-uninstall-plugin');
         if (btnUninst) btnUninst.disabled = Boolean(maint.busy);
+        const gd = maint.guard && typeof maint.guard === 'object' ? maint.guard : null;
+        if (gd) {
+          const swGuardEl = byId(root, 'ag-ac-sw-guard');
+          if (swGuardEl) {
+            const gOn = Boolean(gd.enabled);
+            swGuardEl.classList?.toggle?.('is-on', gOn);
+            swGuardEl.setAttribute('aria-checked', gOn ? 'true' : 'false');
+            swGuardEl.disabled = Boolean(gd.busy || maint.busy || gd.supported === false);
+          }
+          const guardRowEl = byId(root, 'ag-ac-row-auto-guard');
+          if (guardRowEl) {
+            guardRowEl.setAttribute('data-switch-disabled', (gd.busy || maint.busy || gd.supported === false) ? 'true' : 'false');
+          }
+          const guardPillEl = byId(root, 'ag-ac-guard-pill');
+          if (guardPillEl && gd.pillText) {
+            guardPillEl.textContent = gd.pillText;
+            guardPillEl.className = 'ag-ns-pill ' + (gd.pillClass || 'is-idle');
+          }
+          const guardDescEl = byId(root, 'ag-ac-guard-desc');
+          if (guardDescEl && gd.descText) {
+            guardDescEl.textContent = gd.descText;
+          }
+          const btnGuardChk = byId(root, 'ag-ac-btn-guard-check');
+          if (btnGuardChk) btnGuardChk.disabled = Boolean(gd.busy || maint.busy);
+        }
       }
       if (prefsBadge) {
         if (maint && maint.updateAvailable) {

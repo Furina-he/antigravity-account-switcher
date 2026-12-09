@@ -49,6 +49,7 @@ const REQUIRED_PACKAGE_FILES = [
   'meter-core.js',
   'meter-accounts.js',
   'meter-maintenance.js',
+  'meter-guard.js',
   'meter-main.js',
   'meter-renderer.js',
   'i18n/zh-CN.json',
@@ -61,6 +62,7 @@ const FINGERPRINT_FILES = [
   'meter-core.js',
   'meter-main.js',
   'meter-maintenance.js',
+  'meter-guard.js',
   'modular-installer.js',
   'modules-config.js'
 ];
@@ -72,6 +74,8 @@ const RESTORE_RUNNER_FILES = [
   'modules-config.js',
   'meter-storage.js',
   'meter-proxy.js',
+  'meter-maintenance.js',
+  'meter-guard.js',
   'local-api.js'
 ];
 
@@ -351,6 +355,11 @@ async function getMaintenanceStatus(options = {}) {
     remote?.sha && (!installedCommitSha || installedCommitSha !== remote.sha)
   );
   const nodeBin = resolveSystemNodeBinary(options);
+  let guard = null;
+  try {
+    const { getGuardStatus } = require('./meter-guard');
+    guard = getGuardStatus({ stateDir, asarPath, ...(options.guardOptions || {}) });
+  } catch { }
 
   return {
     ok: true,
@@ -371,7 +380,8 @@ async function getMaintenanceStatus(options = {}) {
     updateAvailable: localUpdateAvailable || remoteUpdateAvailable,
     canAutoApply: Boolean(nodeBin && asarPath),
     nodeBinAvailable: Boolean(nodeBin),
-    lastMaintenance
+    lastMaintenance,
+    guard
   };
 }
 
@@ -535,20 +545,32 @@ function relaunchHost() {
       if (!res || res.ok === false) {
         writeResult({ ok: false, error: res?.error || '更新安装失败' });
       } else {
-        if (CFG.commitSha) {
-          try {
-            const instPath = path.join(CFG.stateDir, 'installation.json');
-            if (fs.existsSync(instPath)) {
-              const info = JSON.parse(fs.readFileSync(instPath, 'utf8'));
-              info.installedCommitSha = CFG.commitSha;
-              if (CFG.previousInstallerDir && fs.existsSync(CFG.previousInstallerDir)) {
-                info.installerDir = CFG.previousInstallerDir;
-                info.cliPath = path.join(CFG.previousInstallerDir, 'cli.js');
-              }
-              fs.writeFileSync(instPath, JSON.stringify(info, null, 2), 'utf8');
+        try {
+          const instPath = path.join(CFG.stateDir, 'installation.json');
+          if (fs.existsSync(instPath)) {
+            const info = JSON.parse(fs.readFileSync(instPath, 'utf8'));
+            if (CFG.commitSha) info.installedCommitSha = CFG.commitSha;
+            if (CFG.sourceKind === 'github') {
+              info.lastUpdateSourceDir = CFG.sourceDir;
+            } else {
+              delete info.lastUpdateSourceDir;
             }
-          } catch {}
-        }
+            if (CFG.previousInstallerDir && fs.existsSync(CFG.previousInstallerDir)) {
+              info.installerDir = CFG.previousInstallerDir;
+              info.cliPath = path.join(CFG.previousInstallerDir, 'cli.js');
+            }
+            fs.writeFileSync(instPath, JSON.stringify(info, null, 2), 'utf8');
+          }
+        } catch {}
+        try {
+          const guardMod = path.join(CFG.sourceDir, 'meter-guard.js');
+          if (fs.existsSync(guardMod)) {
+            require(guardMod).refreshGuardRuntimeIfEnabled({
+              stateDir: CFG.stateDir,
+              sourceDir: CFG.sourceDir
+            });
+          }
+        } catch {}
         writeResult({
           ok: true,
           sourceKind: CFG.sourceKind || 'github',
@@ -559,6 +581,12 @@ function relaunchHost() {
         });
       }
     } else if (CFG.mode === 'uninstall') {
+      try {
+        const guardMod = path.join(CFG.sourceDir, 'meter-guard.js');
+        if (fs.existsSync(guardMod)) {
+          require(guardMod).disableAutoGuard({ stateDir: CFG.stateDir });
+        }
+      } catch {}
       const { restore } = require(path.join(CFG.sourceDir, 'restore.js'));
       let res = await restore({ path: CFG.asarPath });
       if (!res || res.ok === false) {

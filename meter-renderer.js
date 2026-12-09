@@ -1768,6 +1768,36 @@ const PANEL_I18N = {
     "zh-CN": "确认卸载并重启",
     "zh-TW": "確認卸載並重啟",
     "en": "Uninstall & Restart"
+  },
+  "accountsPage.guardTitle": {
+    "zh-CN": "桌面端更新后自动恢复",
+    "zh-TW": "桌面端更新後自動恢復",
+    "en": "Auto-Recover After Desktop Update"
+  },
+  "accountsPage.guardDesc": {
+    "zh-CN": "默认关闭，零常驻内存。开启后每 10 分钟静默检测一次 app.asar，若官方更新覆盖补丁，将在 Antigravity 退出后自动无损重装；卸载插件时自动注销",
+    "zh-TW": "預設關閉，零常駐記憶體。開啟後每 10 分鐘靜默檢測一次 app.asar，若官方更新覆蓋補丁，將於 Antigravity 結束後自動無損重裝；卸載外掛時自動註銷",
+    "en": "Off by default, zero idle RAM. Checks app.asar silently every 10 min and auto-reinstalls after Antigravity exits if an official update overwrote it; auto-disabled on uninstall"
+  },
+  "accountsPage.guardCheckBtn": {
+    "zh-CN": "立即检查",
+    "zh-TW": "立即檢查",
+    "en": "Check Now"
+  },
+  "accountsPage.guardStateOn": {
+    "zh-CN": "已开启",
+    "zh-TW": "已開啟",
+    "en": "Active"
+  },
+  "accountsPage.guardStateOff": {
+    "zh-CN": "默认关闭",
+    "zh-TW": "預設關閉",
+    "en": "Off"
+  },
+  "accountsPage.guardStateWaiting": {
+    "zh-CN": "待退出恢复",
+    "zh-TW": "待結束恢復",
+    "en": "Pending Exit"
   }
 };
 
@@ -4996,6 +5026,22 @@ svg[hidden] {
         </div>
       </div>
 
+      <div id="ag-ac-row-auto-guard" class="ag-ns-row is-switch-row" data-switch-row="guardEnabled">
+        <div class="ag-ns-row-text">
+          <div id="ag-ac-title-guard" class="ag-ns-row-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span data-i18n="accountsPage.guardTitle">桌面端更新后自动恢复</span>
+            <span id="ag-ac-guard-pill" class="ag-ns-pill is-idle" data-i18n="accountsPage.guardStateOff">默认关闭</span>
+          </div>
+          <div id="ag-ac-guard-desc" class="ag-ns-row-desc" data-i18n="accountsPage.guardDesc">默认关闭，零常驻内存。开启后每 10 分钟静默检测一次 app.asar，若官方更新覆盖补丁，将在 Antigravity 退出后自动无损重装；卸载插件时自动注销</div>
+        </div>
+        <div class="ag-ns-control ag-ns-control-pair" style="gap:8px;flex-wrap:nowrap;">
+          <button type="button" id="ag-ac-btn-guard-check" class="ag-ns-btn" data-ag-ac-pref-action="checkGuard" data-i18n="accountsPage.guardCheckBtn">立即检查</button>
+          <div class="ag-ns-switch-wrap">
+            <button type="button" id="ag-ac-sw-guard" class="ag-ns-switch" role="switch" aria-checked="false" data-ag-ac-pref-switch="guardEnabled" aria-labelledby="ag-ac-title-guard" aria-describedby="ag-ac-guard-desc"></button>
+          </div>
+        </div>
+      </div>
+
       <div id="ag-ac-row-chinese" class="ag-ns-row is-switch-row" data-switch-row="chineseEnabled">
         <div class="ag-ns-row-text">
           <div id="ag-ac-title-chinese" class="ag-ns-row-title" data-i18n="accountsPage.chineseTitle">客户端简体中文汉化</div>
@@ -6222,7 +6268,10 @@ svg[hidden] {
     var acSwitchRowPairs = [
       ['ag-ac-row-perTurnQuotaStatsEnabled', 'ag-ac-sw-perTurnQuotaStatsEnabled'],
       ['ag-ac-row-directBackupAccountQuotaQueryEnabled', 'ag-ac-sw-directBackupAccountQuotaQueryEnabled'],
-      ['ag-ns-row-autoSwitchEnabled', 'ag-ns-sw-autoSwitchEnabled']
+      ['ag-ns-row-autoSwitchEnabled', 'ag-ns-sw-autoSwitchEnabled'],
+      ['ag-ac-row-auto-guard', 'ag-ac-sw-guard'],
+      ['ag-ac-row-chinese', 'ag-ac-sw-chinese'],
+      ['ag-ac-row-proxy', 'ag-ac-sw-proxy']
     ];
     for (var srIdx = 0; srIdx < acSwitchRowPairs.length; srIdx++) {
       (function (pair) {
@@ -6272,6 +6321,15 @@ svg[hidden] {
     swChinese?.addEventListener('click', () => {
       const next = swChinese.getAttribute('aria-checked') !== 'true';
       if (typeof callbacks?.onChange === 'function') callbacks.onChange('chineseEnabled', next);
+    });
+    const swGuard = byId(root, 'ag-ac-sw-guard');
+    swGuard?.addEventListener('click', () => {
+      if (swGuard.disabled) return;
+      const next = swGuard.getAttribute('aria-checked') !== 'true';
+      if (typeof callbacks?.onChange === 'function') callbacks.onChange('guardEnabled', next);
+    });
+    byId(root, 'ag-ac-btn-guard-check')?.addEventListener('click', () => {
+      if (typeof callbacks?.onAction === 'function') callbacks.onAction('checkGuard', {});
     });
     const swProxy = byId(root, 'ag-ac-sw-proxy');
     swProxy?.addEventListener('click', () => {
@@ -7312,6 +7370,31 @@ svg[hidden] {
         }
         const btnUninst = byId(root, 'ag-ac-btn-uninstall-plugin');
         if (btnUninst) btnUninst.disabled = Boolean(maint.busy);
+        const gd = maint.guard && typeof maint.guard === 'object' ? maint.guard : null;
+        if (gd) {
+          const swGuardEl = byId(root, 'ag-ac-sw-guard');
+          if (swGuardEl) {
+            const gOn = Boolean(gd.enabled);
+            swGuardEl.classList?.toggle?.('is-on', gOn);
+            swGuardEl.setAttribute('aria-checked', gOn ? 'true' : 'false');
+            swGuardEl.disabled = Boolean(gd.busy || maint.busy || gd.supported === false);
+          }
+          const guardRowEl = byId(root, 'ag-ac-row-auto-guard');
+          if (guardRowEl) {
+            guardRowEl.setAttribute('data-switch-disabled', (gd.busy || maint.busy || gd.supported === false) ? 'true' : 'false');
+          }
+          const guardPillEl = byId(root, 'ag-ac-guard-pill');
+          if (guardPillEl && gd.pillText) {
+            guardPillEl.textContent = gd.pillText;
+            guardPillEl.className = 'ag-ns-pill ' + (gd.pillClass || 'is-idle');
+          }
+          const guardDescEl = byId(root, 'ag-ac-guard-desc');
+          if (guardDescEl && gd.descText) {
+            guardDescEl.textContent = gd.descText;
+          }
+          const btnGuardChk = byId(root, 'ag-ac-btn-guard-check');
+          if (btnGuardChk) btnGuardChk.disabled = Boolean(gd.busy || maint.busy);
+        }
       }
       if (prefsBadge) {
         if (maint && maint.updateAvailable) {
@@ -13926,6 +14009,7 @@ const modulesState = {
 
 const maintenanceState = {
   busy: false,
+  guardBusy: false,
   currentVersion: METER_RENDERER_VERSION,
   localUpdateAvailable: false,
   remoteUpdateAvailable: false,
@@ -13933,7 +14017,20 @@ const maintenanceState = {
   installedCommitSha: null,
   remote: null,
   statusText: '',
-  lastMaintenance: null
+  lastMaintenance: null,
+  guard: {
+    enabled: false,
+    registered: false,
+    supported: true,
+    nodeBinAvailable: true,
+    intervalMinutes: 10,
+    status: 'disabled',
+    diskPatched: null,
+    lastCheckAt: null,
+    lastRecoveredAt: null,
+    lastError: null,
+    recoverCount: 0
+  }
 };
 
 const refreshingAccountEmails = new Set();
@@ -14146,12 +14243,14 @@ function openPluginAccountsTab(opts = {}) {
       onResolved: () => {
         void refreshAccountsOverview({ silent: true });
         void refreshModulesStatus();
+        void refreshMaintenanceStatus({ checkRemote: false });
         void previewAntigravityTools();
       }
     });
     if (res?.ok || res?.pending) {
       void refreshAccountsOverview({ silent: true });
       void refreshModulesStatus();
+      void refreshMaintenanceStatus({ checkRemote: false });
       void previewAntigravityTools();
       return res;
     }
@@ -14648,6 +14747,9 @@ async function refreshMaintenanceStatus({ checkRemote = false } = {}) {
       maintenanceState.installedCommitSha = res.installedCommitSha || null;
       maintenanceState.remote = res.remote || null;
       maintenanceState.lastMaintenance = res.lastMaintenance || null;
+      if (res.guard && typeof res.guard === 'object') {
+        maintenanceState.guard = { ...maintenanceState.guard, ...res.guard };
+      }
       if (res.localUpdateAvailable) {
         maintenanceState.statusText = currentPanelLanguage === 'en'
           ? 'Local source has newer changes — click to update & relaunch automatically.'
@@ -14788,6 +14890,46 @@ async function handleUninstallPlugin() {
   }
 }
 
+async function handleToggleGuard(nextEnable) {
+  if (maintenanceState.guardBusy || maintenanceState.busy) return;
+  maintenanceState.guardBusy = true;
+  renderAllUi();
+  try {
+    const res = await api.maintenanceAction({ action: nextEnable ? 'guard_enable' : 'guard_disable' });
+    if (res?.guard && typeof res.guard === 'object') {
+      maintenanceState.guard = { ...maintenanceState.guard, ...res.guard };
+    }
+    if (res?.ok) {
+      showNativeSettingsToast(translateBackendText(res.message || (nextEnable ? t('accountsPage.guardStateOn') : t('accountsPage.guardStateOff'))));
+    } else {
+      showNativeSettingsToast(translateBackendText(res?.error || t('msg.saveFail')));
+    }
+  } catch (e) {
+    showNativeSettingsToast(translateBackendText(e?.message || t('msg.saveFail')));
+  } finally {
+    maintenanceState.guardBusy = false;
+    renderAllUi();
+  }
+}
+
+async function handleCheckGuard() {
+  if (maintenanceState.guardBusy || maintenanceState.busy) return;
+  maintenanceState.guardBusy = true;
+  renderAllUi();
+  try {
+    const res = await api.maintenanceAction({ action: 'guard_check' });
+    if (res?.guard && typeof res.guard === 'object') {
+      maintenanceState.guard = { ...maintenanceState.guard, ...res.guard };
+    }
+    showNativeSettingsToast(translateBackendText(res?.message || res?.error || t('accounts.actionDone')));
+  } catch (e) {
+    showNativeSettingsToast(translateBackendText(e?.message || t('accounts.actionFail')));
+  } finally {
+    maintenanceState.guardBusy = false;
+    renderAllUi();
+  }
+}
+
 async function handleToggleChinese(nextEnable) {
   modulesState.saving = true;
   renderAllUi();
@@ -14878,8 +15020,38 @@ function buildHostAccountsPageSnapshot() {
   const toolsCount = toolsAvail ? Number(accountsUiState.toolsPreview.count || 0) : 0;
 
   const prefParts = [];
+  if (maintenanceState.guard?.enabled) prefParts.push(currentPanelLanguage === 'en' ? 'Auto-Recover' : '自动恢复');
   if (modulesState.chineseEnabled) prefParts.push(currentPanelLanguage === 'en' ? 'ZH' : '中文');
   if (modulesState.proxyEnabled) prefParts.push(currentPanelLanguage === 'en' ? 'Proxy' : '代理已开');
+
+  const g = maintenanceState.guard || {};
+  const gEnabled = Boolean(g.enabled);
+  const gInterval = Number(g.intervalMinutes || 10);
+  const gCount = Number(g.recoverCount || 0);
+  let guardPillText = gEnabled ? t('accountsPage.guardStateOn') : t('accountsPage.guardStateOff');
+  let guardPillClass = gEnabled ? 'is-accent' : 'is-idle';
+  let guardDescText = t('accountsPage.guardDesc');
+  if (gEnabled) {
+    if (g.status === 'waiting_exit') {
+      guardPillText = t('accountsPage.guardStateWaiting');
+      guardPillClass = 'is-warn';
+      guardDescText = currentPanelLanguage === 'en'
+        ? 'Desktop update detected — will auto-recover silently once Antigravity exits.'
+        : '检测到客户端已更新，将在 Antigravity 完全退出后自动静默恢复插件补丁。';
+    } else if (g.status === 'error' && g.lastError) {
+      guardPillText = currentPanelLanguage === 'en' ? 'Error' : '异常';
+      guardPillClass = 'is-danger';
+      guardDescText = String(g.lastError);
+    } else {
+      guardDescText = currentPanelLanguage === 'en'
+        ? `Watching every ${gInterval} min with zero idle RAM${gCount > 0 ? ` · Recovered ${gCount}×` : ''}. Auto-disabled on uninstall.`
+        : `已开启（每 ${gInterval} 分钟静默检测，无常驻内存${gCount > 0 ? ` · 已自动恢复 ${gCount} 次` : ''}；卸载插件时自动注销）`;
+    }
+  } else if (g.supported === false) {
+    guardDescText = currentPanelLanguage === 'en'
+      ? 'Auto-schedule is supported on Windows & macOS; run `node cli.js guard:check` via cron on Linux.'
+      : '自动定时守护支持 Windows 与 macOS；Linux 可通过 cron 运行 node cli.js guard:check。';
+  }
 
   return {
     lang: currentPanelLanguage || 'zh-CN',
@@ -14909,7 +15081,15 @@ function buildHostAccountsPageSnapshot() {
       statusText: maintenanceState.statusText || t('accountsPage.updateDesc'),
       applyBtnLabel: maintenanceState.localUpdateAvailable
         ? t('accountsPage.updateApplyLocalBtn')
-        : t('accountsPage.updateApplyBtn')
+        : t('accountsPage.updateApplyBtn'),
+      guard: {
+        enabled: gEnabled,
+        busy: Boolean(maintenanceState.guardBusy),
+        supported: g.supported !== false,
+        pillText: guardPillText,
+        pillClass: guardPillClass,
+        descText: guardDescText
+      }
     },
     clientPrefs: {
       chineseEnabled: modulesState.chineseEnabled,
@@ -15021,6 +15201,8 @@ hostSettingsCtrl = createHostSettingsController({
       });
     } else if (key === 'chineseEnabled') {
       void handleToggleChinese(Boolean(value));
+    } else if (key === 'guardEnabled') {
+      void handleToggleGuard(Boolean(value));
     } else if (key === 'proxyEnabled') {
       void handleToggleOrSaveProxy(Boolean(value), meta?.proxyUrl);
     } else if (key === 'proxyUrl') {
@@ -15084,6 +15266,8 @@ hostSettingsCtrl = createHostSettingsController({
       void handleTestProxy(payload?.proxyUrl);
     } else if (actionName === 'applyProxy') {
       void handleToggleOrSaveProxy(modulesState.proxyEnabled || true, payload?.proxyUrl);
+    } else if (actionName === 'checkGuard') {
+      void handleCheckGuard();
     } else if (actionName === 'checkUpdate') {
       void handleCheckUpdate();
     } else if (actionName === 'applyUpdate') {
@@ -15104,6 +15288,7 @@ hostSettingsCtrl = createHostSettingsController({
     syncHostSettingsThemeAttrs();
     void refreshAccountsOverview({ silent: true });
     void refreshModulesStatus();
+    void refreshMaintenanceStatus({ checkRemote: false });
     void previewAntigravityTools();
     if (section) hostSettingsCtrl?.scrollToSection?.(section);
   }
