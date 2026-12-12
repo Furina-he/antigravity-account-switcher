@@ -1579,6 +1579,26 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
       const instInfo = JSON.parse(fs.readFileSync(path.join(stateDir, 'installation.json'), 'utf8'));
       assert.equal(path.resolve(instInfo.installerDir), path.resolve(rootDir), 'auto-recovery must preserve original installerDir');
 
+      // 4b. Simulate real Windows NSIS update gap: old app.asar is DELETED first, then recreated clean ~80ms later
+      fs.unlinkSync(asarPath);
+      invalidateDiskModulesCache();
+      const nsisWatchPromise = runPostQuitWatch({
+        stateDir,
+        asarPath,
+        watchWindowMs: 2500,
+        checkIntervalMs: 25,
+        stabilityMs: 20,
+        waitOnLockMs: 500
+      });
+      await new Promise(r => setTimeout(r, 80));
+      fs.copyFileSync(cleanCopy, asarPath);
+      const nsisRecRes = await nsisWatchPromise;
+      assert.equal(nsisRecRes.ok, true, 'post-quit watcher must wait through NSIS delete-before-extract gap');
+      assert.equal(nsisRecRes.action, 'recovered');
+      invalidateDiskModulesCache();
+      assert.equal(inspectDiskModules(asarPath).meterReady, true);
+      assert.equal(getGuardStatus({ stateDir, asarPath, platform: 'win32', execFn: mockExec }).recoverCount, 2);
+
       // 5. Uninstall via restore() automatically disables & unregisters guard BEFORE restoring
       const restoreRes = await restore({
         path: asarPath,

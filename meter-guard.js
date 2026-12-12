@@ -563,14 +563,16 @@ async function runPostQuitWatch(options = {}) {
   }
   const installInfo = readJsonSafe(path.join(stateDir, 'installation.json'), null);
   const asarPath = options.asarPath || saved.asarPath || installInfo?.installed || findAsarPath();
-  if (!asarPath || !fs.existsSync(asarPath)) {
-    return { ok: false, action: 'missing_asar', error: '未找到 app.asar' };
+  if (!asarPath) {
+    return { ok: false, action: 'missing_asar', error: '未找到 app.asar 路径' };
   }
 
-  const checkIntervalMs = Number(options.checkIntervalMs) > 0 ? Number(options.checkIntervalMs) : 2000;
-  const defaultWatchMs = hasPendingAntigravityInstaller(options) ? 90000 : 30000;
-  const watchWindowMs = Number.isFinite(Number(options.watchWindowMs)) ? Number(options.watchWindowMs) : defaultWatchMs;
-  const deadline = Date.now() + Math.max(0, watchWindowMs);
+  const checkIntervalMs = Number(options.checkIntervalMs) > 0 ? Number(options.checkIntervalMs) : 1500;
+  const hasExplicitWatchWindow = Number.isFinite(Number(options.watchWindowMs));
+  const defaultWatchMs = hasPendingAntigravityInstaller(options) ? 90000 : 35000;
+  const watchWindowMs = hasExplicitWatchWindow ? Number(options.watchWindowMs) : defaultWatchMs;
+  let deadline = Date.now() + Math.max(0, watchWindowMs);
+  let sawMissingAsar = false;
 
   while (true) {
     if (!options.force && readGuardState(stateDir).enabled !== true) {
@@ -579,11 +581,43 @@ async function runPostQuitWatch(options = {}) {
     if (hasRecentPendingMaintenance(stateDir)) {
       return { ok: true, action: 'skipped_pending_maintenance' };
     }
+
+    // NSIS / Squirrel 更新时会先删除旧 app.asar，数秒至数十秒后才写出新版本；
+    // 遇到短暂缺失时绝不能直接报错退出，而是持续等待新文件落盘。
+    if (!fs.existsSync(asarPath)) {
+      if (!sawMissingAsar) {
+        sawMissingAsar = true;
+        if (!hasExplicitWatchWindow) {
+          deadline = Math.max(deadline, Date.now() + 90000);
+        }
+        writeGuardState(stateDir, {
+          lastCheckAt: new Date().toISOString(),
+          status: 'waiting_installer',
+          lastError: null
+        });
+      }
+      if (Date.now() >= deadline) {
+        writeGuardState(stateDir, {
+          lastCheckAt: new Date().toISOString(),
+          status: 'missing_asar',
+          lastError: '等待官方更新器写出新 app.asar 超时'
+        });
+        return { ok: false, action: 'missing_asar', error: '等待官方更新器写出新 app.asar 超时' };
+      }
+      await sleep(checkIntervalMs);
+      continue;
+    }
+
     let meterReady = false;
     try {
       invalidateDiskModulesCache();
       meterReady = Boolean(inspectDiskModules(asarPath).meterReady);
     } catch {
+      // 文件刚被创建尚未写完时 inspect 可能抛错，继续等待稳定后再交给 runGuardOnce
+      if (Date.now() < deadline) {
+        await sleep(checkIntervalMs);
+        continue;
+      }
       meterReady = false;
     }
     if (!meterReady) {
@@ -649,16 +683,27 @@ function releaseGuardLock(lockFile) {
   } catch { }
 }
 
-async function waitForFileStable(filePath, stabilityMs = 1500) {
-  if (stabilityMs <= 0) return true;
-  try {
-    const st1 = fs.statSync(filePath);
-    await sleep(stabilityMs);
-    const st2 = fs.statSync(filePath);
-    return st1.size === st2.size && st1.mtimeMs === st2.mtimeMs;
-  } catch {
-    return false;
+async function waitForFileStable(filePath, stabilityMs = 1500, maxAttempts = 15) {
+  if (stabilityMs <= 0) return fs.existsSync(filePath);
+  const tries = Math.max(1, Number(maxAttempts) || 1);
+  for (let i = 0; i < tries; i += 1) {
+    try {
+      if (!fs.existsSync(filePath)) {
+        await sleep(stabilityMs);
+        continue;
+      }
+      const st1 = fs.statSync(filePath);
+      await sleep(stabilityMs);
+      if (!fs.existsSync(filePath)) continue;
+      const st2 = fs.statSync(filePath);
+      if (st1.size > 0 && st1.size === st2.size && st1.mtimeMs === st2.mtimeMs) {
+        return true;
+      }
+    } catch {
+      await sleep(stabilityMs);
+    }
   }
+  return false;
 }
 
 /**
@@ -675,10 +720,33 @@ async function runGuardOnce(options = {}) {
   const installInfo = readJsonSafe(path.join(stateDir, 'installation.json'), null);
   const asarPath = options.asarPath || saved.asarPath || installInfo?.installed || findAsarPath();
   const nowIso = new Date().toISOString();
+  const waitOnLockMs = Number.isFinite(Number(options.waitOnLockMs)) ? Number(options.waitOnLockMs) : 0;
+  const pollIntervalMs = Number(options.pollIntervalMs) > 0 ? Number(options.pollIntervalMs) : 1500;
+  const waitMissingMs = Number.isFinite(Number(options.waitMissingMs))
+    ? Number(options.waitMissingMs)
+    : (waitOnLockMs > 0 ? Math.min(waitOnLockMs, 90000) : 0);
 
-  if (!asarPath || !fs.existsSync(asarPath)) {
+  if (!asarPath) {
     writeGuardState(stateDir, { lastCheckAt: nowIso, status: 'missing_asar', lastError: '未找到 app.asar' });
     return { ok: false, action: 'missing_asar', error: '未找到 app.asar' };
+  }
+
+  // 若恰好撞上 NSIS 更新器“先删旧包再解压新包”的窗口期，耐心等待新 app.asar 落盘
+  if (!fs.existsSync(asarPath)) {
+    if (waitMissingMs > 0) {
+      writeGuardState(stateDir, { lastCheckAt: nowIso, status: 'waiting_installer', lastError: null });
+      const missingDeadline = Date.now() + waitMissingMs;
+      while (!fs.existsSync(asarPath) && Date.now() < missingDeadline) {
+        await sleep(pollIntervalMs);
+        if (!options.force && readGuardState(stateDir).enabled !== true) {
+          return { ok: true, action: 'cancelled_disabled' };
+        }
+      }
+    }
+    if (!fs.existsSync(asarPath)) {
+      writeGuardState(stateDir, { lastCheckAt: new Date().toISOString(), status: 'missing_asar', lastError: '未找到 app.asar' });
+      return { ok: false, action: 'missing_asar', error: '未找到 app.asar' };
+    }
   }
 
   // 快路径：检查补丁是否完好（绝不写磁盘）
@@ -720,43 +788,44 @@ async function runGuardOnce(options = {}) {
       return { ok: false, action: 'missing_runtime', error: err };
     }
 
-    const waitOnLockMs = Number.isFinite(Number(options.waitOnLockMs)) ? Number(options.waitOnLockMs) : 0;
-    const pollIntervalMs = Number(options.pollIntervalMs) > 0 ? Number(options.pollIntervalMs) : 1500;
     const stabilityMs = Number.isFinite(Number(options.stabilityMs)) ? Number(options.stabilityMs) : 1500;
+    const stabilityRetries = Number.isFinite(Number(options.stabilityRetries)) ? Number(options.stabilityRetries) : 15;
+    const overallDeadline = Date.now() + Math.max(0, waitOnLockMs);
 
-    if (!canWriteFile(asarPath)) {
+    const waitUntilWritable = async () => {
+      if (canWriteFile(asarPath)) return true;
       writeGuardState(stateDir, {
-        lastCheckAt: nowIso,
+        lastCheckAt: new Date().toISOString(),
         status: 'waiting_exit',
         lastError: null
       });
-      if (waitOnLockMs <= 0) {
-        return {
-          ok: true,
-          action: 'waiting_exit',
-          message: '检测到客户端已更新，当前文件被占用；待 Antigravity 退出后将自动静默恢复'
-        };
-      }
-      const deadline = Date.now() + waitOnLockMs;
-      while (Date.now() < deadline) {
+      if (waitOnLockMs <= 0) return false;
+      while (Date.now() < overallDeadline) {
         await sleep(pollIntervalMs);
-        // 再次检查开关，若用户在等待期间卸载或关闭了自动恢复则立即退出
         if (!options.force && readGuardState(stateDir).enabled !== true) {
-          return { ok: true, action: 'cancelled_disabled' };
+          return 'cancelled';
         }
-        if (canWriteFile(asarPath)) break;
+        if (fs.existsSync(asarPath) && canWriteFile(asarPath)) return true;
       }
-      if (!canWriteFile(asarPath)) {
-        return {
-          ok: true,
-          action: 'waiting_exit',
-          message: 'Antigravity 仍在运行，将在下次退出后自动恢复'
-        };
-      }
+      return fs.existsSync(asarPath) && canWriteFile(asarPath);
+    };
+
+    const writableState = await waitUntilWritable();
+    if (writableState === 'cancelled') {
+      return { ok: true, action: 'cancelled_disabled' };
+    }
+    if (!writableState) {
+      return {
+        ok: true,
+        action: 'waiting_exit',
+        message: waitOnLockMs <= 0
+          ? '检测到客户端已更新，当前文件被占用；待 Antigravity 退出后将自动静默恢复'
+          : 'Antigravity 仍在运行，将在下次退出后自动恢复'
+      };
     }
 
-    // 确认 app.asar 写入已稳定，避免与官方安装器并发写盘
-    const stable = await waitForFileStable(asarPath, stabilityMs);
+    // 确认 app.asar 写入已稳定，避免与官方安装器并发写盘（允许多次防抖重试）
+    const stable = await waitForFileStable(asarPath, stabilityMs, stabilityRetries);
     if (!stable) {
       writeGuardState(stateDir, { lastCheckAt: new Date().toISOString(), status: 'waiting_stable' });
       return { ok: true, action: 'waiting_stable', message: '检测到客户端正在更新文件，稍后重试' };
@@ -772,12 +841,30 @@ async function runGuardOnce(options = {}) {
     const installFn = typeof options.installFn === 'function'
       ? options.installFn
       : require(installEntry).install;
-    const res = await installFn({
+    const runInstallAttempt = () => installFn({
       path: asarPath,
       skipHotInject: true,
       skipGuardRefresh: true,
       preserveInstallerMeta: true
     });
+    let res;
+    try {
+      res = await runInstallAttempt();
+    } catch (installErr) {
+      const msg = String(installErr?.message || installErr || '');
+      const isLockErr = installErr?.code === 'EBUSY' || installErr?.code === 'EPERM' || /锁定|EBUSY|EPERM/i.test(msg);
+      if (isLockErr && waitOnLockMs > 0) {
+        const retryWritable = await waitUntilWritable();
+        if (retryWritable === 'cancelled') return { ok: true, action: 'cancelled_disabled' };
+        if (!retryWritable) {
+          return { ok: true, action: 'waiting_exit', message: 'Antigravity 仍在运行，将在下次退出后自动恢复' };
+        }
+        await waitForFileStable(asarPath, stabilityMs, stabilityRetries);
+        res = await runInstallAttempt();
+      } else {
+        throw installErr;
+      }
+    }
     if (!res || res.ok === false) {
       const err = res?.error || '自动恢复安装失败';
       writeGuardState(stateDir, { lastCheckAt: new Date().toISOString(), status: 'error', lastError: err });
