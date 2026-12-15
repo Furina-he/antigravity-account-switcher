@@ -23,6 +23,7 @@ const { getStateDir, findAsarPath, isIsolatedTestPath } = require('./asar-engine
 const { inspectDiskModules, invalidateDiskModulesCache } = require('./modules-config');
 const { safeWriteJsonSync } = require('./meter-storage');
 const { resolveSystemNodeBinary, REQUIRED_PACKAGE_FILES } = require('./meter-maintenance');
+const { resolveAntigravityExecutable } = require('./meter-proxy');
 
 const WINDOWS_TASK_NAME = 'AntigravityAccountSwitcherGuard';
 const MACOS_AGENT_LABEL = 'com.antigravity.account-switcher.guard';
@@ -548,11 +549,200 @@ function hasRecentPendingMaintenance(stateDir) {
   }
 }
 
+function queryRunningMainHostProcesses(exePath, options = {}) {
+  if (typeof options.queryProcessesFn === 'function') {
+    return options.queryProcessesFn(exePath, options) || [];
+  }
+  const platform = options.platform || process.platform;
+  const execFn = typeof options.execFn === 'function' ? options.execFn : defaultExecSync;
+  if (!exePath) return [];
+  try {
+    if (platform === 'win32') {
+      const targetNorm = path.win32.normalize(String(exePath).trim()).toLowerCase();
+      const psScript = [
+        '$target = $env:AG_GUARD_HOST_EXE',
+        '$procs = Get-CimInstance Win32_Process -Filter "Name = \'Antigravity.exe\'" | Where-Object {',
+        '  $_.ExecutablePath -and ($_.ExecutablePath.ToLower() -eq $target) -and ($_.CommandLine -notmatch \'(^|\\s)(--type=|--import=|--eval|--print)\') -and ($_.CommandLine -notmatch \'sidecar_sdk|register_loader\')',
+        '}',
+        '$out = @()',
+        'foreach ($p in $procs) {',
+        '  $ms = 0',
+        '  try { $ms = [DateTimeOffset]::new($p.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds() } catch {}',
+        '  $out += [PSCustomObject]@{ pid = [int]$p.ProcessId; startedAtMs = [long]$ms }',
+        '}',
+        '$out | ConvertTo-Json -Compress'
+      ].join('\n');
+      const res = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+        encoding: 'utf8',
+        timeout: 6000,
+        windowsHide: true,
+        env: { ...process.env, AG_GUARD_HOST_EXE: targetNorm }
+      });
+      if (!res || res.status !== 0) return [];
+      const raw = String(res.stdout || '').trim();
+      if (!raw || raw === 'null') return [];
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      return list
+        .filter((item) => item && Number.isInteger(Number(item.pid)) && Number(item.pid) > 0)
+        .map((item) => ({ pid: Number(item.pid), startedAtMs: Number(item.startedAtMs || 0) }));
+    }
+    if (platform === 'darwin') {
+      const res = execFn('ps', ['-ww', '-eo', 'pid=,lstart=,command='], { timeoutMs: 4000 });
+      if (!res || res.status !== 0 || !res.stdout) return [];
+      const out = [];
+      for (const line of String(res.stdout).split('\n')) {
+        const m = line.trim().match(/^(\d+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.+)$/);
+        if (!m) continue;
+        const pid = Number(m[1]);
+        const startedAtMs = Date.parse(m[2]);
+        const cmd = m[3];
+        if ((cmd === exePath || cmd.startsWith(`${exePath} `)) && !/\s(--type=|--import=|--eval|--print)/.test(cmd) && !/sidecar_sdk|register_loader/.test(cmd)) {
+          out.push({ pid, startedAtMs: Number.isFinite(startedAtMs) ? startedAtMs : 0 });
+        }
+      }
+      return out;
+    }
+  } catch { }
+  return [];
+}
+
+function requestGracefulCloseHostProcesses(pids, options = {}) {
+  if (typeof options.gracefulCloseFn === 'function') {
+    return options.gracefulCloseFn(pids, options);
+  }
+  const platform = options.platform || process.platform;
+  const execFn = typeof options.execFn === 'function' ? options.execFn : defaultExecSync;
+  const validPids = (Array.isArray(pids) ? pids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  if (!validPids.length) return false;
+  try {
+    if (platform === 'win32') {
+      const psScript = [
+        '$ids = ($env:AG_GUARD_CLOSE_PIDS -split ",") | Where-Object { $_ -match "^\\d+$" } | ForEach-Object { [int]$_ }',
+        '$ok = $false',
+        'foreach ($id in $ids) {',
+        '  try {',
+        '    $proc = Get-Process -Id $id -ErrorAction Stop',
+        '    if ($proc.CloseMainWindow()) { $ok = $true }',
+        '  } catch {}',
+        '}',
+        'if ($ok) { "closed" }'
+      ].join('\n');
+      const res = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+        encoding: 'utf8',
+        timeout: 5000,
+        windowsHide: true,
+        env: { ...process.env, AG_GUARD_CLOSE_PIDS: validPids.join(',') }
+      });
+      return Boolean(res && res.status === 0 && String(res.stdout || '').trim() === 'closed');
+    }
+    if (platform === 'darwin') {
+      const res = execFn('osascript', ['-e', 'tell application "Antigravity" to quit'], { timeoutMs: 5000 });
+      return Boolean(res && res.status === 0);
+    }
+  } catch { }
+  return false;
+}
+
+/**
+ * 仅在 --post-quit 刚刚完成新版 app.asar 恢复时调用：
+ * 若官方更新器抢先拉起了一个未加载插件的全新空窗口（进程启动时间晚于守望开始时间且存活 < 120s），
+ * 优雅关闭该新窗口并重新拉起一次 Antigravity，让插件直接显示出来，免去手动退出再重开。
+ * 严禁强杀进程，也绝不触碰任何早于本次更新的工作会话。
+ */
+async function relaunchFreshUpdatedHostIfNeeded(options = {}) {
+  const stateDir = options.stateDir || getStateDir();
+  const asarPath = options.asarPath;
+  const hasMockHooks = typeof options.queryProcessesFn === 'function' || typeof options.spawnFn === 'function';
+  if (options.relaunchFreshHost === false) {
+    return { attempted: false, relaunched: false, reason: 'disabled_by_option' };
+  }
+  if (!hasMockHooks && !isOsRegistrationAllowed({ ...options, stateDir })) {
+    return { attempted: false, relaunched: false, reason: 'skipped_in_test' };
+  }
+  const exePath = options.exePath || resolveAntigravityExecutable({ asarPath });
+  if (!exePath || (!hasMockHooks && !fs.existsSync(exePath))) {
+    return { attempted: false, relaunched: false, reason: 'missing_exe' };
+  }
+  try {
+    invalidateDiskModulesCache();
+    if (!asarPath || !inspectDiskModules(asarPath).meterReady) {
+      return { attempted: false, relaunched: false, reason: 'not_patched' };
+    }
+  } catch {
+    return { attempted: false, relaunched: false, reason: 'inspect_failed' };
+  }
+
+  const procs = queryRunningMainHostProcesses(exePath, options);
+  if (!procs.length) {
+    return { attempted: false, relaunched: false, reason: 'host_not_running' };
+  }
+
+  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  const watchStartedAtMs = Number(options.watchStartedAtMs || 0);
+  const maxFreshAgeMs = Number(options.maxFreshAgeMs) > 0 ? Number(options.maxFreshAgeMs) : 120000;
+  const minStartBoundary = watchStartedAtMs > 0 ? (watchStartedAtMs - 5000) : (nowMs - maxFreshAgeMs);
+
+  const allFresh = procs.every((p) => (
+    Number.isFinite(p.startedAtMs) &&
+    p.startedAtMs > 0 &&
+    p.startedAtMs >= minStartBoundary &&
+    (nowMs - p.startedAtMs) <= maxFreshAgeMs
+  ));
+  if (!allFresh) {
+    return { attempted: false, relaunched: false, reason: 'host_not_fresh' };
+  }
+
+  const closeWaitMs = Number.isFinite(Number(options.closeWaitMs)) ? Number(options.closeWaitMs) : 10000;
+  const closePollMs = Number(options.closePollMs) > 0 ? Number(options.closePollMs) : 500;
+  const relaunchDelayMs = Number.isFinite(Number(options.relaunchDelayMs)) ? Number(options.relaunchDelayMs) : 1000;
+
+  requestGracefulCloseHostProcesses(procs.map((p) => p.pid), options);
+  const closeDeadline = Date.now() + Math.max(0, closeWaitMs);
+  let closedCleanly = false;
+  let closeAttempts = 1;
+  while (Date.now() < closeDeadline) {
+    await sleep(closePollMs);
+    const remaining = queryRunningMainHostProcesses(exePath, options);
+    if (remaining.length === 0) {
+      closedCleanly = true;
+      break;
+    }
+    // 刚启动的窗口可能在前 1~2 秒尚未创建完 MainWindowHandle，最多温和重试 3 次 CloseMainWindow
+    if (closeAttempts < 4) {
+      closeAttempts += 1;
+      requestGracefulCloseHostProcesses(remaining.map((p) => p.pid), options);
+    }
+  }
+  if (!closedCleanly) {
+    return { attempted: true, relaunched: false, reason: 'graceful_close_timeout' };
+  }
+
+  if (relaunchDelayMs > 0) await sleep(relaunchDelayMs);
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const spawnImpl = typeof options.spawnFn === 'function' ? options.spawnFn : spawn;
+  const child = spawnImpl(exePath, [], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: false,
+    env
+  });
+  if (child && typeof child.unref === 'function') child.unref();
+
+  writeGuardState(stateDir, {
+    lastAutoRelaunchedAt: new Date().toISOString()
+  });
+  return { attempted: true, relaunched: true, pid: child?.pid || null, exePath };
+}
+
 /**
  * Antigravity 退出（will-quit）后短时守望：
  * 若官方更新器（NSIS/Squirrel）在退出后的 30~90 秒内覆盖了 app.asar，立即触发自动恢复，无需干等 10 分钟定时任务。
+ * 若恢复完成后官方更新器刚抢先拉起了未带插件的新窗口，温和自动重启一次让插件即刻加载。
  */
 async function runPostQuitWatch(options = {}) {
+  const watchStartedAtMs = Number.isFinite(Number(options.watchStartedAtMs)) ? Number(options.watchStartedAtMs) : Date.now();
   const stateDir = options.stateDir || getStateDir();
   const saved = readGuardState(stateDir);
   if (!options.force && saved.enabled !== true) {
@@ -621,7 +811,17 @@ async function runPostQuitWatch(options = {}) {
       meterReady = false;
     }
     if (!meterReady) {
-      return runGuardOnce({ ...options, stateDir, asarPath });
+      const recRes = await runGuardOnce({ ...options, stateDir, asarPath });
+      if (recRes?.ok && recRes.action === 'recovered') {
+        const relaunch = await relaunchFreshUpdatedHostIfNeeded({
+          ...options,
+          stateDir,
+          asarPath,
+          watchStartedAtMs
+        });
+        return { ...recRes, relaunch };
+      }
+      return recRes;
     }
     if (Date.now() >= deadline) {
       return { ok: true, action: 'healthy_post_quit', message: '客户端退出后补丁完好，守望已结束' };
@@ -910,6 +1110,8 @@ module.exports = {
   refreshGuardRuntimeIfEnabled,
   ensureAutoGuardOnInstall,
   hasPendingAntigravityInstaller,
+  queryRunningMainHostProcesses,
+  relaunchFreshUpdatedHostIfNeeded,
   runGuardOnce,
   runPostQuitWatch,
   spawnPostQuitGuardWatcher

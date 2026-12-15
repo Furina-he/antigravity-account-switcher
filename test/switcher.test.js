@@ -69,6 +69,7 @@ const {
   disableAutoGuard,
   runGuardOnce,
   runPostQuitWatch,
+  relaunchFreshUpdatedHostIfNeeded,
   spawnPostQuitGuardWatcher
 } = require('../meter-guard');
 const { parseCliArgs } = require('../cli');
@@ -1579,25 +1580,90 @@ describe('modules-config, IPC security, i18n runtime, CLI, and renderer constrai
       const instInfo = JSON.parse(fs.readFileSync(path.join(stateDir, 'installation.json'), 'utf8'));
       assert.equal(path.resolve(instInfo.installerDir), path.resolve(rootDir), 'auto-recovery must preserve original installerDir');
 
-      // 4b. Simulate real Windows NSIS update gap: old app.asar is DELETED first, then recreated clean ~80ms later
+      // 4b. Simulate real Windows NSIS update gap: old app.asar is DELETED first, then recreated clean ~80ms later,
+      //     AND NSIS launches a fresh unpatched Antigravity.exe -> post-quit watch recovers and gracefully relaunches once
       fs.unlinkSync(asarPath);
       invalidateDiskModulesCache();
+      let mockRunningProcs = [];
+      const gracefulClosedPids = [];
+      const relaunchedExes = [];
+      const fakeExe = path.join(dir, 'Antigravity.exe');
+      fs.writeFileSync(fakeExe, 'stub');
       const nsisWatchPromise = runPostQuitWatch({
         stateDir,
         asarPath,
+        exePath: fakeExe,
         watchWindowMs: 2500,
         checkIntervalMs: 25,
         stabilityMs: 20,
-        waitOnLockMs: 500
+        waitOnLockMs: 500,
+        closeWaitMs: 300,
+        closePollMs: 15,
+        relaunchDelayMs: 10,
+        queryProcessesFn: () => mockRunningProcs,
+        gracefulCloseFn: (pids) => {
+          gracefulClosedPids.push(...pids);
+          mockRunningProcs = [];
+          return true;
+        },
+        spawnFn: (exe) => {
+          relaunchedExes.push(exe);
+          return { pid: 54321, unref() {} };
+        }
       });
       await new Promise(r => setTimeout(r, 80));
       fs.copyFileSync(cleanCopy, asarPath);
+      mockRunningProcs = [{ pid: 7777, startedAtMs: Date.now() }];
       const nsisRecRes = await nsisWatchPromise;
       assert.equal(nsisRecRes.ok, true, 'post-quit watcher must wait through NSIS delete-before-extract gap');
       assert.equal(nsisRecRes.action, 'recovered');
+      assert.equal(nsisRecRes.relaunch?.relaunched, true, 'freshly launched updated host should be gracefully relaunched once');
+      assert.deepEqual(gracefulClosedPids, [7777]);
+      assert.deepEqual(relaunchedExes, [fakeExe]);
       invalidateDiskModulesCache();
       assert.equal(inspectDiskModules(asarPath).meterReady, true);
       assert.equal(getGuardStatus({ stateDir, asarPath, platform: 'win32', execFn: mockExec }).recoverCount, 2);
+
+      // 4c. Safety gate: NEVER close or relaunch an older running work session, nor launch when host is not running
+      let oldClosed = false;
+      const oldSessionRes = await relaunchFreshUpdatedHostIfNeeded({
+        stateDir,
+        asarPath,
+        exePath: fakeExe,
+        watchStartedAtMs: Date.now(),
+        queryProcessesFn: () => [{ pid: 8888, startedAtMs: Date.now() - 10 * 60 * 1000 }],
+        gracefulCloseFn: () => { oldClosed = true; return true; },
+        spawnFn: () => { throw new Error('must not spawn for old session'); }
+      });
+      assert.equal(oldSessionRes.attempted, false);
+      assert.equal(oldSessionRes.reason, 'host_not_fresh');
+      assert.equal(oldClosed, false);
+
+      const notRunningRes = await relaunchFreshUpdatedHostIfNeeded({
+        stateDir,
+        asarPath,
+        exePath: fakeExe,
+        watchStartedAtMs: Date.now(),
+        queryProcessesFn: () => [],
+        spawnFn: () => { throw new Error('must not spawn when host is not running'); }
+      });
+      assert.equal(notRunningRes.attempted, false);
+      assert.equal(notRunningRes.reason, 'host_not_running');
+
+      const timeoutRes = await relaunchFreshUpdatedHostIfNeeded({
+        stateDir,
+        asarPath,
+        exePath: fakeExe,
+        watchStartedAtMs: Date.now(),
+        closeWaitMs: 40,
+        closePollMs: 15,
+        queryProcessesFn: () => [{ pid: 9999, startedAtMs: Date.now() }],
+        gracefulCloseFn: () => true,
+        spawnFn: () => { throw new Error('must not relaunch if graceful close timed out'); }
+      });
+      assert.equal(timeoutRes.attempted, true);
+      assert.equal(timeoutRes.relaunched, false);
+      assert.equal(timeoutRes.reason, 'graceful_close_timeout');
 
       // 5. Uninstall via restore() automatically disables & unregisters guard BEFORE restoring
       const restoreRes = await restore({
