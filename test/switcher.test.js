@@ -496,6 +496,60 @@ describe('meter-accounts CRUD, legacy migration, switch & rollback', () => {
       const dismissed = await dispatchAccountsAction(mgrReload, { action: 'dismiss_error', email: 'tools1@example.com' });
       assert.equal(dismissed.ok, true);
       assert.equal(dismissed.overview.accounts.find(a => a.email === 'tools1@example.com').lastQuotaError, null);
+
+      // Re-importing Tools to add a new account must NEVER wipe existing authInvalid / suspended / lastQuotaError
+      // on older accounts with unchanged refresh tokens, AND must honor Tools' disabled/invalid_grant & validation_blocked flags
+      const stBeforeNew = mgrReload.loadStore();
+      stBeforeNew.accounts['tools1@example.com'].authInvalid = true;
+      stBeforeNew.accounts['tools1@example.com'].authError = '本地已检测到凭据失效';
+      stBeforeNew.accounts['tools1@example.com'].lastQuotaError = 'HTTP 403';
+      stBeforeNew.accounts['tools2@example.com'].hiddenInQuickSwitch = true;
+      mgrReload.saveStore(stBeforeNew);
+
+      fs.writeFileSync(path.join(dir, '.antigravity_tools', 'accounts.json'), JSON.stringify({
+        accounts: [
+          { id: 'u1', email: 'tools1@example.com', name: 'Tools User 1' },
+          { id: 'u2', email: 'tools2@example.com', name: 'Tools User 2', disabled: true, disabled_reason: 'invalid_grant: Refresh failed' },
+          { id: 'u3', email: 'tools3@example.com', name: 'New Healthy User' },
+          { id: 'u4', email: 'tools4@example.com', name: 'Blocked User', validation_blocked: true }
+        ]
+      }));
+      fs.writeFileSync(path.join(toolsDir, 'u2.json'), JSON.stringify({
+        disabled: true,
+        disabled_reason: 'invalid_grant: Refresh failed for all OAuth clients',
+        token: { refresh_token: '1//tools-ref-2', access_token: 'ya29.tools-2' }
+      }));
+      fs.writeFileSync(path.join(toolsDir, 'u3.json'), JSON.stringify({
+        token: { refresh_token: '1//tools-ref-3', access_token: 'ya29.tools-3' }
+      }));
+      fs.writeFileSync(path.join(toolsDir, 'u4.json'), JSON.stringify({
+        validation_blocked: true,
+        token: { refresh_token: '1//tools-ref-4', access_token: 'ya29.tools-4' }
+      }));
+
+      const imp3 = await dispatchAccountsAction(mgrReload, { action: 'import_tools' });
+      assert.equal(imp3.ok, true);
+      const acc1 = imp3.overview.accounts.find(a => a.email === 'tools1@example.com');
+      const acc2 = imp3.overview.accounts.find(a => a.email === 'tools2@example.com');
+      const acc3 = imp3.overview.accounts.find(a => a.email === 'tools3@example.com');
+      const acc4 = imp3.overview.accounts.find(a => a.email === 'tools4@example.com');
+      assert.equal(acc1.authInvalid, true, 'unchanged token must preserve local authInvalid flag');
+      assert.equal(acc1.authError, '本地已检测到凭据失效');
+      assert.equal(acc1.lastQuotaError, 'HTTP 403', 're-import without newer snapshot must not wipe lastQuotaError');
+      assert.equal(acc2.authInvalid, true, 'Tools disabled+invalid_grant must mark authInvalid');
+      assert.equal(acc2.hiddenInQuickSwitch, true, 'manual hiddenInQuickSwitch must be preserved');
+      assert.match(String(acc2.authError || ''), /invalid_grant/);
+      assert.equal(acc3.authInvalid, false, 'brand-new healthy account imports as valid');
+      assert.equal(acc4.suspended, true, 'Tools validation_blocked must mark suspended');
+
+      // When user genuinely re-logs in Tools with a NEW refresh_token & disabled=false, authInvalid clears cleanly
+      fs.writeFileSync(path.join(toolsDir, 'u1.json'), JSON.stringify({
+        disabled: false,
+        token: { refresh_token: '1//tools-ref-1-reauthed', access_token: 'ya29.tools-1-new' }
+      }));
+      const imp4 = await dispatchAccountsAction(mgrReload, { action: 'import_tools' });
+      assert.equal(imp4.overview.accounts.find(a => a.email === 'tools1@example.com').authInvalid, false);
+      assert.equal(imp4.overview.accounts.find(a => a.email === 'tools2@example.com').authInvalid, true);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

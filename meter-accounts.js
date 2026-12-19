@@ -3990,6 +3990,49 @@ function createAccountsManager(options = {}) {
       return { snapshot: snap, updatedAtMs: updatedMs, tierInfo };
     }
 
+    function resolveExternalAccountImportStatus({ detail = null, meta = null, prev = null, hasCred = false, refreshToken = '' } = {}) {
+      const isForbidden = Boolean(detail?.quota?.is_forbidden);
+      const forbiddenReason = String(detail?.quota?.forbidden_reason || '').trim();
+      const isValidationBlocked = Boolean(detail?.validation_blocked || meta?.validation_blocked);
+      const validationReason = String(detail?.validation_blocked_reason || meta?.validation_blocked_reason || '').trim();
+      const isDisabled = Boolean(detail?.disabled || meta?.disabled);
+      const disabledReason = String(detail?.disabled_reason || meta?.disabled_reason || '').trim();
+
+      const susFromForbidden = isForbidden
+        ? (detectAccountSuspendedSignal(forbiddenReason) || { suspended: true, reason: (forbiddenReason || 'QUOTA_FORBIDDEN').slice(0, 200) })
+        : null;
+      const susFromValidation = isValidationBlocked
+        ? { suspended: true, reason: (validationReason || 'VALIDATION_BLOCKED').slice(0, 200) }
+        : null;
+      const susFromDisabled = isDisabled ? detectAccountSuspendedSignal(disabledReason) : null;
+      const susSig = susFromForbidden || susFromValidation || susFromDisabled;
+
+      const patch = {};
+      if (susSig) {
+        patch.suspended = true;
+        patch.suspendedReason = susSig.reason;
+        patch.suspendedAtMs = prev?.suspendedAtMs || Date.now();
+      }
+
+      if (isDisabled && !susSig) {
+        patch.authInvalid = true;
+        patch.authError = /invalid_grant/i.test(disabledReason)
+          ? '授权已失效（invalid_grant），请重新登录'
+          : (disabledReason ? disabledReason.slice(0, 160) : 'Tools 标记该账号不可用，请重新登录');
+      } else {
+        const prevRefresh = String(prev?.credential?.refreshToken || '').trim();
+        const nextRefresh = String(refreshToken || '').trim();
+        const tokenChanged = Boolean(hasCred && nextRefresh && (!prev || !prevRefresh || nextRefresh !== prevRefresh));
+        // 仅新账号或 refresh_token 确实发生更新时才清除旧的授权失效标记；
+        // 同一份旧凭据重复导入时严禁把已有问题账号洗白成正常状态。
+        if (!prev || tokenChanged) {
+          patch.authInvalid = false;
+          patch.authError = null;
+        }
+      }
+      return { patch, isProblematic: Boolean(susSig || isDisabled) };
+    }
+
     function importFromAntigravityTools(selectedEmails = null) {
       const roots = discoverExternalToolsRoots();
       if (!roots.length) {
@@ -4046,11 +4089,17 @@ function createAccountsManager(options = {}) {
             : null;
           const rawTier = detail?.quota?.subscription_tier || detail?.quota?.raw_tier || meta?.planType || null;
           const tierInfo = normalizeSubscriptionTierInfo(rawTier);
+          const statusMerge = resolveExternalAccountImportStatus({
+            detail,
+            meta,
+            prev,
+            hasCred,
+            refreshToken
+          });
           const shouldAdoptToolsSnap = Boolean(
             toolsQuota?.snapshot
             && (!prev?.quotaSnapshot || !prev.lastQuotaUpdatedAtMs || toolsQuota.updatedAtMs > prev.lastQuotaUpdatedAtMs)
           );
-          const susSig = detail?.quota?.is_forbidden ? detectAccountSuspendedSignal(detail?.quota?.forbidden_reason || '') : null;
           const toolsRawAvatar = detail?.profilePictureUrl || detail?.avatarUrl || detail?.photoUrl || detail?.picture || null;
           const safeLocalAvatar = isSafeDataImageUri(toolsRawAvatar) ? writeCachedAvatarDataUri(email, toolsRawAvatar) : null;
 
@@ -4066,11 +4115,15 @@ function createAccountsManager(options = {}) {
             } : {}),
             tierId: rawTier || undefined,
             tierName: tierInfo.tierName || undefined,
-            ...(shouldAdoptToolsSnap ? { quotaSnapshot: toolsQuota.snapshot, lastQuotaUpdatedAtMs: toolsQuota.updatedAtMs, lastQuotaError: null, lastQuotaErrorMeta: null } : { lastQuotaError: null, lastQuotaErrorMeta: null }),
+            ...(shouldAdoptToolsSnap
+              ? {
+                  quotaSnapshot: toolsQuota.snapshot,
+                  lastQuotaUpdatedAtMs: toolsQuota.updatedAtMs,
+                  ...(!statusMerge.isProblematic ? { lastQuotaError: null, lastQuotaErrorMeta: null } : {})
+                }
+              : {}),
             ...(lastUsedMs && (!prev?.lastUsedAtMs || lastUsedMs > prev.lastUsedAtMs) ? { lastUsedAtMs: lastUsedMs } : {}),
-            ...(susSig ? { suspended: true, suspendedReason: susSig.reason, suspendedAtMs: Date.now() } : {}),
-            authInvalid: false,
-            authError: null
+            ...statusMerge.patch
           });
           imported.push(email);
         }
@@ -4137,6 +4190,14 @@ function createAccountsManager(options = {}) {
         const refreshToken = String(item?.refresh_token || item?.token?.refresh_token || '').trim();
         if (!email || !refreshToken) continue;
         clearAccountDeletionTombstone(store, email);
+        const prev = store.accounts[email] || null;
+        const statusMerge = resolveExternalAccountImportStatus({
+          detail: item,
+          meta: item,
+          prev,
+          hasCred: true,
+          refreshToken
+        });
         upsertAccountRecord(store, {
           email,
           name: item?.name || email.split('@')[0],
@@ -4149,8 +4210,7 @@ function createAccountsManager(options = {}) {
             expiresAt: item?.expiry || null,
             idToken: String(item?.id_token || item?.token?.id_token || '').trim()
           },
-          authInvalid: false,
-          authError: null
+          ...statusMerge.patch
         });
         imported.push(email);
       }
